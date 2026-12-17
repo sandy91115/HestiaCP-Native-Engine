@@ -19,6 +19,7 @@ fi
 INSTALL_DIR="${INSTALL_DIR:-/opt/deploymanager}"
 MANAGER_DOMAIN="${MANAGER_DOMAIN:-deploy.yourdomain.com}"
 HESTIA_USER="${HESTIA_USER:-admin}"
+API_PORT="${API_PORT:-4000}"
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 echo "==> [1/8] Installing system prerequisites (Node 22, pnpm, PostgreSQL, Redis)..."
@@ -60,7 +61,7 @@ if [[ ! -f /etc/deploymgr/deploymgr.env ]]; then
 NODE_ENV=production
 APP_NAME=DeployManager
 APP_ORIGIN=https://${MANAGER_DOMAIN}
-API_PORT=4000
+API_PORT=${API_PORT}
 API_HOST=127.0.0.1
 DATABASE_URL=postgresql://deploymgr:${PG_PASS}@127.0.0.1:5432/deploymgr?schema=public&connection_limit=20
 REDIS_URL=redis://127.0.0.1:6379
@@ -110,32 +111,46 @@ cp -f "${INSTALL_DIR}"/infra/hestia/templates/*.tpl "${TPL_DIR}/"
 cp -f "${INSTALL_DIR}"/infra/hestia/templates/*.stpl "${TPL_DIR}/"
 cp -f "${INSTALL_DIR}/infra/hestia/templates/deploymgr-spa.tpl" "${TPL_DIR}/deploymgr-static.tpl"
 cp -f "${INSTALL_DIR}/infra/hestia/templates/deploymgr-spa.stpl" "${TPL_DIR}/deploymgr-static.stpl"
+if [[ -d "${TPL_DIR}/php-fpm" ]]; then
+  cp -f "${INSTALL_DIR}"/infra/hestia/templates/*.tpl "${TPL_DIR}/php-fpm/"
+  cp -f "${INSTALL_DIR}"/infra/hestia/templates/*.stpl "${TPL_DIR}/php-fpm/"
+  cp -f "${INSTALL_DIR}/infra/hestia/templates/deploymgr-spa.tpl" "${TPL_DIR}/php-fpm/deploymgr-static.tpl"
+  cp -f "${INSTALL_DIR}/infra/hestia/templates/deploymgr-spa.stpl" "${TPL_DIR}/php-fpm/deploymgr-static.stpl"
+fi
 
 echo "==> [7/8] Installing and starting hardened systemd services..."
 cp -f "${INSTALL_DIR}"/infra/hestia/systemd/deploymgr-*.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now deploymgr-broker.service
+systemctl enable deploymgr-broker.service deploymgr-api.service deploymgr-worker.service
+systemctl restart deploymgr-broker.service
 sleep 1
-systemctl enable --now deploymgr-api.service deploymgr-worker.service
+systemctl restart deploymgr-api.service deploymgr-worker.service
 
 echo "==> [8/8] Configuring HestiaCP reverse proxy include for ${MANAGER_DOMAIN}..."
 CONF_DIR="/home/${HESTIA_USER}/conf/web/${MANAGER_DOMAIN}"
 if [[ -d "${CONF_DIR}" ]]; then
-  cat >"${CONF_DIR}/nginx.ssl.conf_deploymgr_panel" <<'EOF'
-location / {
-    proxy_pass http://127.0.0.1:4000;
+  # Switch domain to deploymgr-proxy template first so Hestia's default location / does not conflict
+  /usr/local/hestia/bin/v-change-web-domain-proxy-tpl "${HESTIA_USER}" "${MANAGER_DOMAIN}" deploymgr-proxy no >/dev/null 2>&1 || \
+    /usr/local/hestia/bin/v-change-web-domain-tpl "${HESTIA_USER}" "${MANAGER_DOMAIN}" deploymgr-proxy no >/dev/null 2>&1 || true
+
+  PROXY_CONF="location / {
+    proxy_pass http://127.0.0.1:${API_PORT};
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \"upgrade\";
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
     proxy_buffering off;
     proxy_cache off;
     proxy_read_timeout 3600s;
 }
-EOF
+"
+  printf '%s' "${PROXY_CONF}" >"${CONF_DIR}/nginx.conf_deploymgr_panel"
+  printf '%s' "${PROXY_CONF}" >"${CONF_DIR}/nginx.ssl.conf_deploymgr_panel"
   nginx -t && systemctl reload nginx
-  echo "    Configured HTTPS reverse proxy for https://${MANAGER_DOMAIN}"
+  echo "    Configured reverse proxy for https://${MANAGER_DOMAIN} -> 127.0.0.1:${API_PORT}"
 else
   echo "    NOTE: Create domain ${MANAGER_DOMAIN} in HestiaCP under user '${HESTIA_USER}' with Let's Encrypt SSL, then re-run installer or copy the reverse proxy snippet from PRODUCTION_DEPLOY.md."
 fi
@@ -143,7 +158,7 @@ fi
 echo ""
 echo "========================================================================"
 echo " DeployManager installed successfully!"
-echo " API Health:  curl -s http://127.0.0.1:4000/api/health"
+echo " API Health:  curl -s http://127.0.0.1:${API_PORT}/api/health"
 echo " Panel URL:   https://${MANAGER_DOMAIN}"
 echo " Services:    systemctl status deploymgr-broker deploymgr-api deploymgr-worker"
 echo "========================================================================"
