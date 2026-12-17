@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, Terminal, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Search, Terminal, X } from 'lucide-react';
 import { StatusBadge } from './Badges';
 
 interface LogEntry {
@@ -27,7 +27,16 @@ export const LiveLogModal: React.FC<LiveLogModalProps> = ({
   const [status, setStatus] = useState(initialStatus);
   const [connected, setConnected] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [filter, setFilter] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   useEffect(() => {
     const es = new EventSource(`/api/deployments/${deploymentId}/logs/stream`, {
@@ -67,9 +76,19 @@ export const LiveLogModal: React.FC<LiveLogModalProps> = ({
     };
   }, [deploymentId]);
 
+  const filteredLogs = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter(
+      (l) => l.message.toLowerCase().includes(q) || l.stage.toLowerCase().includes(q),
+    );
+  }, [logs, filter]);
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [logs.length]);
+    if (!filter) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [logs.length, filter]);
 
   const handleCopy = () => {
     const text = logs.map((l) => `[${l.stage}] ${l.message}`).join('\n');
@@ -79,57 +98,77 @@ export const LiveLogModal: React.FC<LiveLogModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-950 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/70 px-5 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+      <div className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#26262B] bg-[#0E0E10]">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#26262B] bg-[#141416] px-5 py-3.5">
           <div className="flex items-center gap-3">
-            <Terminal className="h-4 w-4 text-sky-400" />
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-sm font-semibold text-white">
-                  Deployment Logs {domain ? `· ${domain}` : ''}
-                </h3>
-                <StatusBadge status={status} />
-                {connected && (
-                  <span className="text-[11px] font-medium text-sky-400">● Live SSE</span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400">ID: {deploymentId}</p>
+            <Terminal className="h-4 w-4 text-[#22D3EE]" />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="font-display text-[15px] font-semibold text-[#F4F4F5]">
+                {domain ? `${domain} · Deployment Logs` : 'Deployment Logs'}
+              </h3>
+              <StatusBadge status={status} />
+              {connected && (
+                <span className="font-mono text-[11px] font-medium text-[#22D3EE]">
+                  Streaming SSE
+                </span>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            <div className="relative hidden sm:block">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#71717A]" />
+              <input
+                id="log-stream-filter"
+                name="logFilter"
+                type="search"
+                aria-label="Filter deployment logs"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter output..."
+                className="dm-input w-44 py-1 pr-2.5 pl-8 text-[12px]"
+              />
+            </div>
             <button
+              type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="dm-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
             >
               {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <Check className="h-3.5 w-3.5 text-[#22C55E]" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
               {copied ? 'Copied' : 'Copy'}
             </button>
             <button
+              type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              aria-label="Close deployment logs"
+              className="rounded-lg p-1.5 text-[#A1A1AA] hover:bg-[#222226] hover:text-[#F4F4F5]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-[#070a12] p-4 font-mono text-xs leading-relaxed">
-          {logs.length === 0 ? (
-            <div className="py-12 text-center text-slate-500">
+        {/* Monospace Log Body */}
+        <div className="flex-1 overflow-y-auto bg-[#0E0E10] px-4 py-3 font-mono text-[12px] leading-6 font-medium">
+          {filteredLogs.length === 0 ? (
+            <div className="py-16 text-center text-[#71717A]">
               {connected
-                ? 'Waiting for deployment worker logs...'
-                : 'No logs recorded for this deployment.'}
+                ? 'Connecting to real-time SSE log stream...'
+                : 'No log lines match the current filter.'}
             </div>
           ) : (
-            logs.map((line) => (
-              <div key={line.seq} className="flex gap-3 py-0.5 hover:bg-slate-900/60">
-                <span className="w-16 shrink-0 text-right text-slate-600">
+            filteredLogs.map((line) => (
+              <div key={line.seq} className="flex gap-3 rounded px-2 py-0.5 hover:bg-[#19191C]">
+                <span className="w-7 shrink-0 select-none text-right text-[#71717A] tabular-nums">
+                  {line.seq}
+                </span>
+                <span className="w-16 shrink-0 text-[#71717A] tabular-nums">
                   {new Date(line.createdAt).toLocaleTimeString([], {
                     hour12: false,
                     hour: '2-digit',
@@ -137,16 +176,14 @@ export const LiveLogModal: React.FC<LiveLogModalProps> = ({
                     second: '2-digit',
                   })}
                 </span>
-                <span className="w-32 shrink-0 truncate font-semibold text-sky-400/90">
-                  [{line.stage}]
-                </span>
+                <span className="w-36 shrink-0 truncate text-[#22D3EE]">[{line.stage}]</span>
                 <span
                   className={
                     line.level === 'error'
-                      ? 'break-all text-rose-400'
+                      ? 'break-all text-[#F87171]'
                       : line.level === 'warn'
-                        ? 'break-all text-amber-300'
-                        : 'break-all text-slate-200'
+                        ? 'break-all text-[#F59E0B]'
+                        : 'break-all text-[#F4F4F5]'
                   }
                 >
                   {line.message}
@@ -155,6 +192,11 @@ export const LiveLogModal: React.FC<LiveLogModalProps> = ({
             ))
           )}
           <div ref={bottomRef} />
+        </div>
+
+        <div className="flex items-center justify-between border-t border-[#26262B] bg-[#141416] px-5 py-2 font-mono text-[11px] text-[#71717A]">
+          <span>Deployment ID: {deploymentId}</span>
+          <span className="tabular-nums">{filteredLogs.length} lines</span>
         </div>
       </div>
     </div>

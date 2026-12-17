@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Globe, Lock, Plus, Search, X } from 'lucide-react';
+import {
+  ArrowRight,
+  GitBranch,
+  Globe,
+  LayoutGrid,
+  List,
+  Lock,
+  Plus,
+  Search,
+  X,
+  Zap,
+} from 'lucide-react';
 import { StackBadge, StatusBadge } from '../components/Badges';
 import {
   apiFetch,
@@ -11,30 +22,52 @@ import {
 
 interface ProjectsPageProps {
   user: SessionUser;
-  onOpenProject: (projectId: string) => void;
+  initialSearch?: string;
+  openCreateNonce?: number;
+  onOpenProject: (projectId: string, domain?: string) => void;
 }
 
 const STACK_OPTIONS = [
-  { value: 'STATIC_HTML', label: 'HTML / CSS / JS (Static)' },
-  { value: 'REACT_VITE', label: 'React / Vite / SPA' },
-  { value: 'NEXT_STATIC', label: 'Next.js (Static Export)' },
-  { value: 'NEXT_SSR', label: 'Next.js (SSR Server)' },
-  { value: 'NESTJS', label: 'NestJS (TypeScript API)' },
-  { value: 'NODE_APP', label: 'Node.js / Express / TS' },
-  { value: 'LARAVEL', label: 'Laravel (PHP)' },
-  { value: 'PHP', label: 'PHP / WordPress' },
-  { value: 'CUSTOM', label: 'Custom Commands' },
+  { value: 'STATIC_HTML', label: 'HTML / CSS / JS' },
+  { value: 'REACT_VITE', label: 'React / Vite' },
+  { value: 'NEXT_STATIC', label: 'Next Static' },
+  { value: 'NEXT_SSR', label: 'Next.js SSR' },
+  { value: 'NESTJS', label: 'NestJS' },
+  { value: 'NODE_APP', label: 'Node.js / TS' },
+  { value: 'LARAVEL', label: 'Laravel' },
+  { value: 'PHP', label: 'PHP / WP' },
+  { value: 'CUSTOM', label: 'Custom' },
 ];
 
-export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject }) => {
+function getStackAvatar(stack: string): { code: string; cls: string } {
+  const map: Record<string, { code: string; cls: string }> = {
+    NESTJS: { code: 'NJ', cls: 'bg-[#2A1B1D] text-[#F87171]' },
+    NODE_APP: { code: 'JS', cls: 'bg-[#172B23] text-[#4ADE80]' },
+    NEXT_SSR: { code: 'NX', cls: 'bg-[#192638] text-[#38BDF8]' },
+    NEXT_STATIC: { code: 'NX', cls: 'bg-[#192638] text-[#38BDF8]' },
+    REACT_VITE: { code: 'RV', cls: 'bg-[#162730] text-[#22D3EE]' },
+    LARAVEL: { code: 'LV', cls: 'bg-[#2C2017] text-[#FB923C]' },
+    PHP: { code: 'PH', cls: 'bg-[#231F33] text-[#C084FC]' },
+    STATIC_HTML: { code: 'HT', cls: 'bg-[#26262B] text-[#D4D4D8]' },
+  };
+  return map[stack] ?? { code: 'DP', cls: 'bg-[#26262B] text-[#D4D4D8]' };
+}
+
+export const ProjectsPage: React.FC<ProjectsPageProps> = ({
+  user,
+  initialSearch = '',
+  openCreateNonce = 0,
+  onOpenProject,
+}) => {
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [servers, setServers] = useState<ServerRow[]>([]);
-  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState(initialSearch);
   const [stackFilter, setStackFilter] = useState('');
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [showCreate, setShowCreate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Create form state
   const [name, setName] = useState('');
   const [domain, setDomain] = useState('');
   const [hestiaUser, setHestiaUser] = useState('admin');
@@ -53,6 +86,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
 
   const canCreate = user.role === 'ADMIN' || user.role === 'OPERATOR';
 
+  useEffect(() => {
+    setSearch(initialSearch);
+  }, [initialSearch]);
+
+  useEffect(() => {
+    if (openCreateNonce > 0 && canCreate) {
+      setShowCreate(true);
+    }
+  }, [openCreateNonce, canCreate]);
+
   const load = useCallback(async () => {
     try {
       const qs = new URLSearchParams();
@@ -70,6 +113,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load projects');
+    } finally {
+      setLoading(false);
     }
   }, [search, stackFilter, serverId]);
 
@@ -102,7 +147,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
         }),
       });
       setShowCreate(false);
-      onOpenProject(res.project.id);
+      onOpenProject(res.project.id, res.project.domain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create project');
     } finally {
@@ -112,101 +157,220 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-[11px] font-semibold tracking-widest text-sky-400 uppercase">
-            Websites & Repositories
-          </p>
-          <h1 className="mt-1 text-2xl font-bold text-white">Domains & Projects</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Connect domains to GitHub repos across HTML/JS, React, Next.js, Node, NestJS, PHP &
-            Laravel.
+          <h1 className="font-display text-[26px] leading-tight font-bold tracking-tight text-[#F4F4F5]">
+            Domains & Projects
+          </h1>
+          <p className="mt-1 text-[14px] text-[#A1A1AA]">
+            Manage HestiaCP domains, GitHub pipelines, Auto-SSL, and stack configurations.
           </p>
         </div>
 
         {canCreate && (
           <button
+            type="button"
             onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+            className="dm-btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-[13px]"
           >
             <Plus className="h-4 w-4" />
-            New Project / Domain
+            New Domain / Project
           </button>
         )}
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+        <div className="rounded-xl border border-[#F87171]/30 bg-[#F87171]/10 px-4 py-3 text-[13px] text-[#F87171]">
           {error}
         </div>
       )}
 
-      {/* Search & Filter Row */}
-      <div className="flex flex-wrap items-center gap-3">
+      {/* Search + Stack Filter + Grid/Table View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative min-w-[260px] flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
           <input
+            id="projects-search"
+            name="search"
+            aria-label="Search domains and projects"
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search domain, project name, or GitHub repo..."
-            className="w-full rounded-lg border border-slate-800 bg-[#0c1222] py-2 pr-3 pl-9 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+            placeholder="Search domain, project name, or GitHub repository..."
+            className="dm-input w-full py-2.5 pr-3 pl-10 text-[13px]"
           />
         </div>
 
-        <select
-          value={stackFilter}
-          onChange={(e) => setStackFilter(e.target.value)}
-          className="rounded-lg border border-slate-800 bg-[#0c1222] px-3 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
-        >
-          <option value="">All Tech Stacks</option>
-          {STACK_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-2.5">
+          <select
+            id="projects-stack-filter"
+            name="stackFilter"
+            aria-label="Filter by tech stack"
+            value={stackFilter}
+            onChange={(e) => setStackFilter(e.target.value)}
+            className="dm-input px-3.5 py-2.5 text-[13px]"
+          >
+            <option value="">All Tech Stacks</option>
+            {STACK_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex rounded-xl border border-[#26262B] bg-[#141416] p-1">
+            <button
+              type="button"
+              aria-label="Card grid view"
+              onClick={() => setViewMode('grid')}
+              className={`rounded-lg p-1.5 transition-colors ${
+                viewMode === 'grid'
+                  ? 'bg-[#26262B] text-[#F4F4F5]'
+                  : 'text-[#71717A] hover:text-[#F4F4F5]'
+              }`}
+            >
+              <LayoutGrid className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Table view"
+              onClick={() => setViewMode('table')}
+              className={`rounded-lg p-1.5 transition-colors ${
+                viewMode === 'table'
+                  ? 'bg-[#26262B] text-[#F4F4F5]'
+                  : 'text-[#71717A] hover:text-[#F4F4F5]'
+              }`}
+            >
+              <List className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Projects Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0c1222]">
-        <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b border-slate-800 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-              <th className="px-4 py-3">Domain</th>
-              <th className="px-4 py-3">Stack</th>
-              <th className="px-4 py-3">Repository / Branch</th>
-              <th className="px-4 py-3">Auto Deploy</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Last Deployed</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {projects.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-4 py-12 text-center text-slate-500">
-                  No domains found. Sync your HestiaCP server or click "New Project / Domain".
-                </td>
+      {/* Projects Display */}
+      {loading ? (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="dm-card h-44 animate-pulse" />
+          ))}
+        </div>
+      ) : projects.length === 0 ? (
+        <div className="dm-card py-16 text-center">
+          <p className="text-[15px] font-medium text-[#F4F4F5]">No domains match your filter</p>
+          <p className="mt-1 text-[13px] text-[#71717A]">
+            Sync your HestiaCP server or create a new domain to start deploying.
+          </p>
+        </div>
+      ) : viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {projects.map((p) => {
+            const av = getStackAvatar(p.stackType);
+            return (
+              <div
+                key={p.id}
+                onClick={() => onOpenProject(p.id, p.domain)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenProject(p.id, p.domain);
+                  }
+                }}
+                className="dm-card-interactive flex cursor-pointer flex-col justify-between p-5"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full font-display text-[12px] font-bold ${av.cls}`}
+                      >
+                        {av.code}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {p.sslEnabled ? (
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-[#22C55E]" />
+                          ) : (
+                            <Globe className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
+                          )}
+                          <span className="truncate text-[14px] font-semibold text-[#F4F4F5]">
+                            {p.domain}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[#71717A]">
+                          {p.hestiaUser}
+                          {p.assignedPort ? ` · :${p.assignedPort}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <StatusBadge status={p.status} />
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <StackBadge stack={p.stackType} />
+                    {p.autoDeploy && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+                        <Zap className="h-2.5 w-2.5" /> Auto Deploy
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-3.5 flex items-center gap-1.5 font-mono text-[11px] text-[#A1A1AA]">
+                    <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
+                    <span className="truncate">
+                      {p.githubRepoFullName || p.repoUrl
+                        ? `${p.githubRepoFullName ?? p.repoUrl} · ${p.branch}`
+                        : 'No repository connected'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex items-center justify-between border-t border-[#26262B] pt-3 text-[12px]">
+                  <span className="font-mono text-[11px] text-[#71717A]">
+                    {p.lastDeployedAt ? formatRelativeTime(p.lastDeployedAt) : 'Not deployed yet'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-medium text-[#22D3EE]">
+                    Workspace <ArrowRight className="h-3.5 w-3.5" />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="dm-card overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left">
+            <thead>
+              <tr className="border-b border-[#26262B] bg-[#141416] text-[11px] font-semibold tracking-wider text-[#71717A] uppercase">
+                <th className="px-5 py-3.5">Domain</th>
+                <th className="px-4 py-3.5">Stack</th>
+                <th className="px-4 py-3.5">Repository / Branch</th>
+                <th className="px-4 py-3.5">Auto Deploy</th>
+                <th className="px-4 py-3.5">Status</th>
+                <th className="px-5 py-3.5">Last Deployed</th>
               </tr>
-            ) : (
-              projects.map((p) => (
+            </thead>
+            <tbody className="divide-y divide-[#26262B] text-[14px]">
+              {projects.map((p) => (
                 <tr
                   key={p.id}
-                  onClick={() => onOpenProject(p.id)}
-                  className="cursor-pointer hover:bg-slate-900/60"
+                  onClick={() => onOpenProject(p.id, p.domain)}
+                  className="cursor-pointer transition-colors hover:bg-[#1F1F24]"
                 >
-                  <td className="px-4 py-3.5">
-                    <div className="flex items-center gap-2">
+                  <td className="px-5 py-3.5">
+                    <div className="flex items-center gap-2.5">
                       {p.sslEnabled ? (
-                        <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                        <Lock className="h-4 w-4 text-[#22C55E]" />
                       ) : (
-                        <Globe className="h-3.5 w-3.5 text-slate-500" />
+                        <Globe className="h-4 w-4 text-[#71717A]" />
                       )}
                       <div>
-                        <div className="font-semibold text-sky-400">{p.domain}</div>
-                        <div className="text-[11px] text-slate-500">
-                          user: {p.hestiaUser}
-                          {p.assignedPort ? ` · port :${p.assignedPort}` : ''}
+                        <div className="font-medium text-[#F4F4F5]">{p.domain}</div>
+                        <div className="font-mono text-[11px] text-[#71717A]">
+                          {p.hestiaUser}
+                          {p.assignedPort ? ` · :${p.assignedPort}` : ''}
                         </div>
                       </div>
                     </div>
@@ -214,22 +378,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                   <td className="px-4 py-3.5">
                     <StackBadge stack={p.stackType} />
                   </td>
-                  <td className="px-4 py-3.5 font-mono text-slate-300">
-                    {p.githubRepoFullName || p.repoUrl ? (
-                      <div>
-                        <div className="max-w-xs truncate">{p.githubRepoFullName ?? p.repoUrl}</div>
-                        <div className="text-[11px] text-slate-500">branch: {p.branch}</div>
-                      </div>
-                    ) : (
-                      <span className="text-slate-500">Not connected</span>
-                    )}
+                  <td className="px-4 py-3.5 font-mono text-[12px] text-[#A1A1AA]">
+                    {p.githubRepoFullName || p.repoUrl
+                      ? `${p.githubRepoFullName ?? p.repoUrl} · ${p.branch}`
+                      : 'Not connected'}
                   </td>
                   <td className="px-4 py-3.5">
                     <span
-                      className={`inline-flex rounded px-2 py-0.5 text-[11px] font-semibold ${
-                        p.autoDeploy
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-slate-800 text-slate-400'
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        p.autoDeploy ? 'bg-[#DCFCE7] text-[#15803D]' : 'bg-[#27272A] text-[#A1A1AA]'
                       }`}
                     >
                       {p.autoDeploy ? 'ON' : 'OFF'}
@@ -238,65 +395,81 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                   <td className="px-4 py-3.5">
                     <StatusBadge status={p.status} />
                   </td>
-                  <td className="px-4 py-3.5 text-slate-400">
+                  <td className="px-5 py-3.5 text-[13px] text-[#A1A1AA] tabular-nums">
                     {formatRelativeTime(p.lastDeployedAt)}
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Create Project / Domain Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-800 bg-[#0c1222] p-6 shadow-2xl">
-            <div className="mb-5 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="dm-card max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
+            <div className="mb-5 flex items-center justify-between border-b border-[#26262B] pb-4">
               <div>
-                <h2 className="text-base font-bold text-white">New Project / Connect Domain</h2>
-                <p className="text-xs text-slate-400">
-                  Provisions HestiaCP domain (optional) and sets up zero-downtime deployment.
+                <h2 className="font-display text-[18px] font-semibold text-[#F4F4F5]">
+                  New Domain / Project
+                </h2>
+                <p className="text-[13px] text-[#A1A1AA]">
+                  Provision a HestiaCP domain and link a zero-downtime Git pipeline.
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowCreate(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                aria-label="Close modal"
+                className="rounded-lg p-1.5 text-[#A1A1AA] hover:bg-[#222226] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreate} className="space-y-4 text-xs">
+            <form onSubmit={handleCreate} autoComplete="off" className="space-y-4 text-[13px]">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Domain Name *</label>
+                  <label htmlFor="proj-domain" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Domain Name *
+                  </label>
                   <input
+                    id="proj-domain"
+                    name="domain"
                     required
                     value={domain}
                     onChange={(e) => setDomain(e.target.value)}
                     placeholder="api.client.com"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Project Name</label>
+                  <label htmlFor="proj-name" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Project Name
+                  </label>
                   <input
+                    id="proj-name"
+                    name="projectName"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Client Checkout API"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Target Server</label>
+                  <label htmlFor="proj-server" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Target Server
+                  </label>
                   <select
+                    id="proj-server"
+                    name="serverId"
                     value={serverId}
                     onChange={(e) => setServerId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   >
                     {servers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -306,24 +479,32 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">HestiaCP User *</label>
+                  <label htmlFor="proj-huser" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    HestiaCP User *
+                  </label>
                   <input
+                    id="proj-huser"
+                    name="hestiaUser"
                     required
                     value={hestiaUser}
                     onChange={(e) => setHestiaUser(e.target.value)}
                     placeholder="admin"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Tech Stack *</label>
+                  <label htmlFor="proj-stack" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Tech Stack *
+                  </label>
                   <select
+                    id="proj-stack"
+                    name="stackType"
                     value={stackType}
                     onChange={(e) => setStackType(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   >
                     {STACK_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -333,15 +514,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Git Auth Mode</label>
+                  <label htmlFor="proj-auth" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Git Auth Mode
+                  </label>
                   <select
+                    id="proj-auth"
+                    name="gitAuthMode"
                     value={gitAuthMode}
                     onChange={(e) =>
                       setGitAuthMode(
                         e.target.value as 'GITHUB_APP' | 'SSH_DEPLOY_KEY' | 'HTTPS_PUBLIC',
                       )
                     }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                    className="dm-input w-full px-3.5 py-2"
                   >
                     <option value="GITHUB_APP">GitHub App (Organization)</option>
                     <option value="SSH_DEPLOY_KEY">SSH Deploy Key (Any Private Repo)</option>
@@ -351,46 +536,56 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
               </div>
 
               <div>
-                <label className="mb-1 block font-medium text-slate-300">Git Repository URL</label>
+                <label htmlFor="proj-repo" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                  Git Repository URL
+                </label>
                 <input
+                  id="proj-repo"
+                  name="repoUrl"
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
-                  placeholder="https://github.com/your-org/project.git or git@github.com:org/repo.git"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-white"
+                  placeholder="https://github.com/your-org/project.git"
+                  className="dm-input w-full px-3.5 py-2 font-mono text-[12px]"
                 />
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">Branch</label>
+                  <label htmlFor="proj-branch" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Branch
+                  </label>
                   <input
+                    id="proj-branch"
+                    name="branch"
                     value={branch}
                     onChange={(e) => setBranch(e.target.value)}
                     placeholder="main"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-white"
+                    className="dm-input w-full px-3.5 py-2 font-mono text-[12px]"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-300">
-                    Monorepo Subdirectory (optional)
+                  <label htmlFor="proj-root" className="mb-1.5 block font-medium text-[#A1A1AA]">
+                    Monorepo Subdirectory
                   </label>
                   <input
+                    id="proj-root"
+                    name="rootDirectory"
                     value={rootDirectory}
                     onChange={(e) => setRootDirectory(e.target.value)}
                     placeholder="e.g. apps/api"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-white"
+                    className="dm-input w-full px-3.5 py-2 font-mono text-[12px]"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-5 pt-1 text-slate-300">
+              <div className="flex flex-wrap gap-5 pt-1 text-[#A1A1AA]">
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
                     checked={provisionInHestia}
                     onChange={(e) => setProvisionInHestia(e.target.checked)}
                   />
-                  Create domain in HestiaCP
+                  Provision in HestiaCP
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -398,7 +593,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                     checked={enableSsl}
                     onChange={(e) => setEnableSsl(e.target.checked)}
                   />
-                  Issue Let's Encrypt SSL
+                  Auto Let&apos;s Encrypt SSL
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -406,24 +601,20 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, onOpenProject 
                     checked={autoDeploy}
                     onChange={(e) => setAutoDeploy(e.target.checked)}
                   />
-                  Enable Auto-Deploy
+                  Auto-Deploy on Push
                 </label>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3">
+              <div className="flex justify-end gap-2 border-t border-[#26262B] pt-4">
                 <button
                   type="button"
                   onClick={() => setShowCreate(false)}
-                  className="rounded-lg border border-slate-700 px-4 py-2 font-medium text-slate-300 hover:bg-slate-800"
+                  className="dm-btn-secondary px-4 py-2"
                 >
                   Cancel
                 </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="rounded-lg bg-sky-500 px-4 py-2 font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-                >
-                  {creating ? 'Creating...' : 'Create Project'}
+                <button type="submit" disabled={creating} className="dm-btn-primary px-4 py-2">
+                  {creating ? 'Creating...' : 'Create Domain'}
                 </button>
               </div>
             </form>

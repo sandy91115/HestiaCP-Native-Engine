@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Rocket, ShieldCheck } from 'lucide-react';
+import { Lock, ShieldCheck } from 'lucide-react';
 import { apiFetch, setCsrfToken, type SessionUser } from '../lib/api';
 
 interface LoginPageProps {
@@ -35,104 +35,115 @@ export const LoginPage: React.FC<LoginPageProps> = ({ needsSetup, onAuthenticate
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0c1222] p-8 shadow-2xl">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 ring-1 ring-sky-400/30">
-            <Rocket className="h-5 w-5 text-sky-400" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-white">DeployManager</h1>
-            <p className="text-xs text-slate-400">HestiaCP Production Deployment Platform</p>
-          </div>
-        </div>
-
-        <div className="mb-6">
-          <h2 className="text-xl font-semibold text-white">
-            {needsSetup ? 'Create Super Admin Account' : 'Welcome back'}
-          </h2>
-          <p className="mt-1 text-sm text-slate-400">
-            {needsSetup
-              ? 'First-run setup: initialize your administrator workspace.'
-              : 'Sign in to manage servers, domains, and zero-downtime deployments.'}
-          </p>
-        </div>
-
-        {error && (
-          <div className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {needsSetup && (
+    <div className="flex min-h-screen items-center justify-center bg-[#0E0E10] px-4 py-12">
+      <div className="w-full max-w-md space-y-6">
+        <div className="dm-card p-8">
+          <div className="mb-7 flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#2C2C32] bg-gradient-to-b from-[#2E2E34] to-[#17171A]">
+              <span className="h-3.5 w-3.5 rounded-full bg-white shadow-[0_0_16px_4px_rgba(255,255,255,0.45)]" />
+            </div>
             <div>
-              <label
-                htmlFor="auth-name"
-                className="mb-1.5 block text-xs font-medium text-slate-300"
-              >
-                Full Name
-              </label>
-              <input
-                id="auth-name"
-                name="name"
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Agency Admin"
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
-              />
+              <div className="font-display text-[19px] font-bold tracking-tight text-[#F4F4F5]">
+                DeployManager
+              </div>
+              <div className="text-[12px] text-[#71717A]">HestiaCP Deployment Control Plane</div>
+            </div>
+          </div>
+
+          <div className="mb-6">
+            <h1 className="font-display text-[24px] font-bold tracking-tight text-[#F4F4F5]">
+              {needsSetup ? 'Initialize Administrator' : 'Sign in to workspace'}
+            </h1>
+            <p className="mt-1 text-[14px] text-[#A1A1AA]">
+              {needsSetup
+                ? 'First-run setup: create your primary Super Admin account.'
+                : 'Enter your credentials to manage servers and production deployments.'}
+            </p>
+          </div>
+
+          {error && (
+            <div className="mb-4 rounded-xl border border-[#F87171]/30 bg-[#F87171]/10 px-3.5 py-2.5 text-[13px] text-[#F87171]">
+              {error}
             </div>
           )}
 
-          <div>
-            <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-slate-300">
-              Email
-            </label>
-            <input
-              id="auth-email"
-              name="email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@yourdomain.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {needsSetup && (
+              <div>
+                <label
+                  htmlFor="auth-name"
+                  className="mb-1.5 block text-[13px] font-medium text-[#A1A1AA]"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="auth-name"
+                  name="name"
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Agency Admin"
+                  className="dm-input w-full px-3.5 py-2.5"
+                />
+              </div>
+            )}
 
-          <div>
-            <label
-              htmlFor="auth-password"
-              className="mb-1.5 block text-xs font-medium text-slate-300"
+            <div>
+              <label
+                htmlFor="auth-email"
+                className="mb-1.5 block text-[13px] font-medium text-[#A1A1AA]"
+              >
+                Email Address
+              </label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="admin@yourdomain.com"
+                className="dm-input w-full px-3.5 py-2.5"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="mb-1.5 block text-[13px] font-medium text-[#A1A1AA]"
+              >
+                Password {needsSetup ? '(min 10 characters)' : ''}
+              </label>
+              <input
+                id="auth-password"
+                name="password"
+                type="password"
+                required
+                minLength={needsSetup ? 10 : 1}
+                autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••••••"
+                className="dm-input w-full px-3.5 py-2.5"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="dm-btn-primary flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[14px]"
             >
-              Password {needsSetup ? '(min 10 characters)' : ''}
-            </label>
-            <input
-              id="auth-password"
-              name="password"
-              type="password"
-              required
-              minLength={needsSetup ? 10 : 1}
-              autoComplete={needsSetup ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••••••"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
+              {needsSetup ? <ShieldCheck className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+              {loading ? 'Authenticating...' : needsSetup ? 'Initialize Workspace' : 'Sign in'}
+            </button>
+          </form>
+        </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
-          >
-            {needsSetup ? <ShieldCheck className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-            {loading ? 'Authenticating...' : needsSetup ? 'Initialize Workspace' : 'Sign in'}
-          </button>
-        </form>
+        <div className="text-center font-mono text-[11px] text-[#71717A]">
+          Zero-Downtime Releases · AES-256-GCM Secrets · HestiaCP Native
+        </div>
       </div>
     </div>
   );

@@ -23,6 +23,9 @@ async function bootstrap() {
   const appOrigin = config.get<string>('APP_ORIGIN') ?? 'http://localhost:5173';
   const isProd = config.get<string>('NODE_ENV') === 'production';
 
+  const httpAdapter = app.getHttpAdapter().getInstance() as Express;
+  httpAdapter.set('trust proxy', 1);
+
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new ZodExceptionFilter());
 
@@ -34,6 +37,7 @@ async function bootstrap() {
               defaultSrc: ["'self'"],
               scriptSrc: ["'self'"],
               styleSrc: ["'self'", "'unsafe-inline'"],
+              fontSrc: ["'self'"],
               imgSrc: ["'self'", 'data:'],
               connectSrc: ["'self'"],
               frameAncestors: ["'none'"],
@@ -70,7 +74,6 @@ async function bootstrap() {
     config.get<string>('WEB_DIST_DIR') ?? '../../web/dist',
   );
   if (fs.existsSync(path.join(webDistDir, 'index.html'))) {
-    const httpAdapter = app.getHttpAdapter().getInstance() as Express;
     httpAdapter.use(express.static(webDistDir, { maxAge: '7d', index: false }));
     httpAdapter.use((req: Request, res: Response, next: NextFunction) => {
       if (req.method === 'GET' && !req.path.startsWith('/api')) {
