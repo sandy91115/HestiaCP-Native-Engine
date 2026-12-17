@@ -1,0 +1,337 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  DEVELOPER
+  VIEWER
+}
+
+enum ServerStatus {
+  ONLINE
+  DEGRADED
+  OFFLINE
+  SYNCING
+}
+
+enum StackType {
+  STATIC_HTML
+  REACT_VITE
+  NEXT_STATIC
+  NEXT_SSR
+  NODE_APP
+  NESTJS
+  PHP
+  LARAVEL
+  CUSTOM
+}
+
+enum GitAuthMode {
+  GITHUB_APP
+  SSH_DEPLOY_KEY
+  HTTPS_PUBLIC
+  HTTPS_TOKEN
+}
+
+enum ProjectStatus {
+  READY
+  DEPLOYING
+  ACTIVE
+  FAILED
+  SUSPENDED
+}
+
+enum DeploymentStatus {
+  QUEUED
+  RUNNING
+  SUCCESS
+  FAILED
+  CANCELLED
+  ROLLED_BACK
+}
+
+enum DeploymentTrigger {
+  WEBHOOK
+  MANUAL
+  ROLLBACK
+  INITIAL
+}
+
+// ============================================================================
+// AUTH & TEAM RBAC
+// ============================================================================
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         UserRole  @default(DEVELOPER)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions       Session[]
+  projectMembers ProjectMember[]
+  deployments    Deployment[]
+  auditLogs      AuditLog[]
+
+  @@index([role, isActive])
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  csrfToken String
+  ipAddress String?
+  userAgent String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// ============================================================================
+// SERVERS & HESTIACP INFRASTRUCTURE (MULTI-SERVER READY)
+// ============================================================================
+
+model Server {
+  id            String       @id @default(cuid())
+  slug          String       @unique
+  name          String
+  hostname      String
+  connectorType String       @default("local-unix") // local-unix | remote-agent (future)
+  status        ServerStatus @default(ONLINE)
+  hestiaVersion String?
+  osName        String?
+  telemetryJson Json?
+  hestiaUsers   String[]     @default([])
+  lastSyncedAt  DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  projects Project[]
+
+  @@index([status, lastSyncedAt])
+  @@map("servers")
+}
+
+// ============================================================================
+// GITHUB APP INTEGRATION (ENCRYPTED AT REST)
+// ============================================================================
+
+model GitHubAppConfig {
+  id                     String   @id @default(cuid())
+  appId                  String   @unique
+  appSlug                String?
+  installationId         String
+  orgName                String?
+  privateKeyEncrypted    String
+  webhookSecretEncrypted String
+  isActive               Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([isActive])
+  @@map("github_app_configs")
+}
+
+// ============================================================================
+// PROJECTS / DOMAINS
+// ============================================================================
+
+model Project {
+  id                   String        @id @default(cuid())
+  serverId             String
+  name                 String
+  domain               String
+  hestiaUser           String
+  sslEnabled           Boolean       @default(false)
+  status               ProjectStatus @default(READY)
+
+  // Stack & Build configuration
+  stackType            StackType     @default(STATIC_HTML)
+  runtimeKind          String        @default("static") // static | php | node
+  hestiaTemplate       String        @default("deploymgr-static")
+  phpVersion           String?
+  rootDirectory        String        @default("")
+  installCommand       String?
+  buildCommand         String?
+  startCommand         String?
+  outputDirectory      String?
+  sharedPaths          String[]      @default([])
+  runLaravelMigrations Boolean       @default(false)
+
+  // Git & Auto-Deploy configuration
+  gitAuthMode          GitAuthMode   @default(GITHUB_APP)
+  repoUrl              String?
+  githubRepoFullName   String?
+  branch               String        @default("main")
+  autoDeploy           Boolean       @default(false)
+  sshPublicKey         String?
+  sshPrivateKeyEnc     String?
+  httpsTokenEnc        String?
+  webhookSecretEnc     String?
+  webhookSecretHash    String?
+
+  // Runtime & Health Check configuration
+  assignedPort         Int?
+  healthCheckPath      String        @default("/")
+  healthCheckTimeout   Int           @default(30)
+  activeReleaseId      String?
+  lastDeployedAt       DateTime?
+  lastError            String?
+
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  server       Server          @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  members      ProjectMember[]
+  envVariables EnvVariable[]
+  deployments  Deployment[]
+
+  // Core uniqueness & query-optimized composite indexes
+  @@unique([serverId, domain])
+  @@unique([serverId, assignedPort])
+  @@index([domain])
+  @@index([serverId, hestiaUser])
+  @@index([serverId, status])
+  @@index([githubRepoFullName, branch, autoDeploy])
+  @@index([webhookSecretHash])
+  @@index([updatedAt(sort: Desc)])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String   @id @default(cuid())
+  projectId String
+  userId    String
+  canDeploy Boolean  @default(true)
+  canEditEnv Boolean @default(false)
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId, projectId])
+  @@map("project_members")
+}
+
+model EnvVariable {
+  id             String   @id @default(cuid())
+  projectId      String
+  key            String
+  valueEncrypted String
+  isSecret       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, key])
+  @@map("env_variables")
+}
+
+// ============================================================================
+// DEPLOYMENTS & STREAMING LOGS
+// ============================================================================
+
+model Deployment {
+  id               String            @id @default(cuid())
+  projectId        String
+  triggeredById    String?
+  releaseId        String            @unique
+  trigger          DeploymentTrigger @default(MANUAL)
+  status           DeploymentStatus  @default(QUEUED)
+  currentStage     String            @default("PREFLIGHT")
+
+  branch           String
+  commitSha        String?
+  commitMessage    String?
+  commitAuthor     String?
+  githubDeliveryId String?
+
+  releasePath      String?
+  activePort       Int?
+  rollbackTargetId String?
+  isHeavyBuild     Boolean           @default(false)
+
+  queueWaitMs      Int?
+  executionMs      Int?
+  stageTimingsJson Json?
+  errorSummary     String?
+
+  queuedAt         DateTime          @default(now())
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime          @default(now())
+
+  project     Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  triggeredBy User?           @relation(fields: [triggeredById], references: [id], onDelete: SetNull)
+  logs        DeploymentLog[]
+
+  // Hot-path indexes for dashboard, per-project history, rollback lookup & webhook idempotency
+  @@index([projectId, createdAt(sort: Desc)])
+  @@index([projectId, status, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([githubDeliveryId])
+  @@index([triggeredById, createdAt(sort: Desc)])
+  @@map("deployments")
+}
+
+model DeploymentLog {
+  id           BigInt   @id @default(autoincrement())
+  deploymentId String
+  seq          Int
+  stage        String
+  level        String   @default("info") // info | warn | error
+  message      String
+  createdAt    DateTime @default(now())
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@unique([deploymentId, seq])
+  @@map("deployment_logs")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id           BigInt   @id @default(autoincrement())
+  actorId      String?
+  actorEmail   String?
+  action       String
+  resourceType String
+  resourceId   String?
+  ipAddress    String?
+  metadataJson Json?
+  createdAt    DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([actorId, createdAt(sort: Desc)])
+  @@index([resourceType, resourceId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}

@@ -1,0 +1,9 @@
+node_modules
+dist
+build
+.vite
+coverage
+*.tsbuildinfo
+pnpm-lock.yaml
+apps/api/prisma/migrations
+infra/hestia/templates

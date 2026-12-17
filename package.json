@@ -1,0 +1,31 @@
+{
+  "name": "deploymanager-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production multi-stack deployment & hosting control plane for HestiaCP VPS",
+  "packageManager": "pnpm@10.10.0",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @deploymgr/api --filter @deploymgr/web dev",
+    "dev:api": "pnpm --filter @deploymgr/api dev",
+    "dev:worker": "pnpm --filter @deploymgr/api dev:worker",
+    "dev:web": "pnpm --filter @deploymgr/web dev",
+    "dev:broker": "pnpm --filter @deploymgr/broker dev",
+    "build": "pnpm --filter @deploymgr/shared build && pnpm --filter @deploymgr/broker build && pnpm --filter @deploymgr/api build && pnpm --filter @deploymgr/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,json,md,css,yml,yaml}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md,css,yml,yaml}\"",
+    "db:generate": "pnpm --filter @deploymgr/api db:generate",
+    "db:migrate": "pnpm --filter @deploymgr/api db:migrate",
+    "db:deploy": "pnpm --filter @deploymgr/api db:deploy",
+    "db:seed": "pnpm --filter @deploymgr/api db:seed"
+  },
+  "devDependencies": {
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

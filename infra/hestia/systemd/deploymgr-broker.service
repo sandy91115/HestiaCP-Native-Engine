@@ -1,0 +1,23 @@
+[Unit]
+Description=DeployManager Privileged HestiaCP Unix Broker
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=deploymgr
+WorkingDirectory=/opt/deploymanager/apps/broker
+Environment=NODE_ENV=production
+Environment=BROKER_SOCKET_PATH=/run/deploymgr/broker.sock
+Environment=BROKER_SOCKET_GROUP=deploymgr
+RuntimeDirectory=deploymgr
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/node /opt/deploymanager/apps/broker/dist/index.js
+Restart=always
+RestartSec=2
+MemoryMax=256M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

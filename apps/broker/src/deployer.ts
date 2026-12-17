@@ -1,0 +1,590 @@
+import * as fs from 'node:fs/promises';
+import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  type BrokerDeployResult,
+  type BrokerExecuteDeployPayload,
+  type BrokerRollbackPayload,
+  detectStackFromSnapshot,
+  isPathStrictlyInside,
+} from '@deploymgr/shared';
+import { execFileSafe, resolveLinuxUserIds, runCappedUserBuildStep } from './exec';
+import { applyHestiaWebTemplate, reloadPhpFpm, writeNodeProxyInclude } from './hestia';
+
+interface LogEntry {
+  stage: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  ts: string;
+}
+
+function serializeEnvFile(envVars: Record<string, string>): string {
+  return (
+    Object.entries(envVars)
+      .map(([k, v]) => {
+        const needsQuotes = /[\s"'`\\#$]/.test(v);
+        const escaped = v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+        return needsQuotes ? `${k}="${escaped}"` : `${k}=${v}`;
+      })
+      .join('\n') + '\n'
+  );
+}
+
+function sanitizeUnitName(domain: string, port: number): string {
+  const safeDomain = domain.replace(/[^a-z0-9.-]/gi, '-').toLowerCase();
+  return `deploymgr-app-${safeDomain}-${port}.service`;
+}
+
+async function pollLocalHealth(
+  port: number,
+  healthPath: string,
+  timeoutSec: number,
+): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
+  const deadline = Date.now() + Math.max(5, timeoutSec) * 1000;
+  let lastError = 'No response';
+
+  while (Date.now() < deadline) {
+    const result = await new Promise<{ ok: boolean; statusCode?: number; error?: string }>(
+      (resolve) => {
+        const req = http.get(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: healthPath,
+            timeout: 3000,
+          },
+          (res) => {
+            res.resume();
+            const code = res.statusCode ?? 500;
+            resolve({ ok: code >= 200 && code < 400, statusCode: code });
+          },
+        );
+        req.on('error', (err) => resolve({ ok: false, error: err.message }));
+        req.on('timeout', () => {
+          req.destroy();
+          resolve({ ok: false, error: 'Health check request timed out' });
+        });
+      },
+    );
+
+    if (result.ok) return result;
+    lastError = result.statusCode ? `HTTP ${result.statusCode}` : (result.error ?? 'Failed');
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+
+  return { ok: false, error: lastError };
+}
+
+async function startNodeSystemdUnit(params: {
+  domain: string;
+  hestiaUser: string;
+  workDir: string;
+  startCommand: string;
+  port: number;
+  envFilePath: string;
+}): Promise<string> {
+  const unitName = sanitizeUnitName(params.domain, params.port);
+  const unitPath = `/etc/systemd/system/${unitName}`;
+
+  const unitContent = [
+    '[Unit]',
+    `Description=DeployManager App (${params.domain} on port ${params.port})`,
+    'After=network.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `User=${params.hestiaUser}`,
+    `Group=${params.hestiaUser}`,
+    `WorkingDirectory=${params.workDir}`,
+    `EnvironmentFile=-${params.envFilePath}`,
+    'Environment=NODE_ENV=production',
+    `Environment=PORT=${params.port}`,
+    'Environment=HOST=127.0.0.1',
+    `ExecStart=/bin/bash -lc '${params.startCommand.replace(/'/g, `'\\''`)}'`,
+    'Restart=always',
+    'RestartSec=3',
+    'MemoryMax=768M',
+    'NoNewPrivileges=true',
+    'PrivateTmp=true',
+    'StandardOutput=journal',
+    'StandardError=journal',
+    '',
+    '[Install]',
+    'WantedBy=multi-user.target',
+    '',
+  ].join('\n');
+
+  await fs.writeFile(unitPath, unitContent, { mode: 0o644 });
+  await execFileSafe('systemctl', ['daemon-reload']);
+  await execFileSafe('systemctl', ['enable', unitName]);
+  const restartRes = await execFileSafe('systemctl', ['restart', unitName]);
+  if (restartRes.exitCode !== 0) {
+    throw new Error(`Failed to start ${unitName}: ${restartRes.stderr}`);
+  }
+  return unitName;
+}
+
+async function stopNodeSystemdUnit(domain: string, port: number): Promise<void> {
+  const unitName = sanitizeUnitName(domain, port);
+  await execFileSafe('systemctl', ['stop', unitName]).catch(() => undefined);
+  await execFileSafe('systemctl', ['disable', unitName]).catch(() => undefined);
+  await fs.unlink(`/etc/systemd/system/${unitName}`).catch(() => undefined);
+  await execFileSafe('systemctl', ['daemon-reload']).catch(() => undefined);
+}
+
+async function atomicSymlink(target: string, linkPath: string): Promise<void> {
+  const tmpLink = `${linkPath}.tmp.${Date.now()}`;
+  await fs.symlink(target, tmpLink);
+  const mvRes = await execFileSafe('mv', ['-Tf', tmpLink, linkPath]);
+  if (mvRes.exitCode !== 0) {
+    await fs.unlink(tmpLink).catch(() => undefined);
+    throw new Error(`Atomic symlink switch failed: ${mvRes.stderr}`);
+  }
+}
+
+export async function executeHestiaDeploy(
+  payload: BrokerExecuteDeployPayload,
+): Promise<BrokerDeployResult> {
+  const logs: LogEntry[] = [];
+  const stageTimingsMs: Record<string, number> = {};
+  const log = (stage: string, level: 'info' | 'warn' | 'error', message: string) => {
+    logs.push({ stage, level, message, ts: new Date().toISOString() });
+  };
+
+  const timeStage = async <T>(stage: string, fn: () => Promise<T>): Promise<T> => {
+    const start = Date.now();
+    try {
+      return await fn();
+    } finally {
+      stageTimingsMs[stage] = Date.now() - start;
+    }
+  };
+
+  const domainBase = `/home/${payload.hestiaUser}/web/${payload.domain}`;
+  const deployBase = path.posix.join(domainBase, 'deploymgr');
+  const releasesDir = path.posix.join(deployBase, 'releases');
+  const sharedDir = path.posix.join(deployBase, 'shared');
+  const backupsDir = path.posix.join(deployBase, 'backups');
+  const releaseDir = path.posix.join(releasesDir, payload.releaseId);
+
+  if (!isPathStrictlyInside(releasesDir, releaseDir)) {
+    throw new Error('Invalid release path rejected by broker confinement check');
+  }
+
+  const { uid, gid } = await resolveLinuxUserIds(payload.hestiaUser);
+
+  // 1. PREFLIGHT
+  await timeStage('PREFLIGHT', async () => {
+    log('PREFLIGHT', 'info', `Verifying domain workspace ${domainBase}`);
+    await fs.access(domainBase);
+    await fs.mkdir(releasesDir, { recursive: true });
+    await fs.mkdir(sharedDir, { recursive: true });
+    await fs.mkdir(backupsDir, { recursive: true });
+    await execFileSafe('chown', ['-R', `${uid}:${gid}`, deployBase]);
+  });
+
+  // 2. CLONING
+  let commitSha = 'unknown';
+  let commitMessage = '';
+  let commitAuthor = '';
+
+  await timeStage('CLONING', async () => {
+    log('CLONING', 'info', `Cloning ${payload.repoUrl} (branch: ${payload.branch})`);
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'deploymgr-cred-'));
+    const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    let cloneUrl = payload.repoUrl;
+
+    try {
+      if (payload.sshPrivateKey) {
+        const keyFile = path.join(tempDir, 'id_ed25519');
+        await fs.writeFile(keyFile, `${payload.sshPrivateKey.trim()}\n`, { mode: 0o600 });
+        await fs.chown(keyFile, uid, gid).catch(() => undefined);
+        gitEnv['GIT_SSH_COMMAND'] =
+          `ssh -i ${keyFile} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
+      } else if (payload.httpAuthToken && cloneUrl.startsWith('https://')) {
+        const askpass = path.join(tempDir, 'askpass.sh');
+        await fs.writeFile(
+          askpass,
+          `#!/bin/sh\necho "${payload.httpAuthToken.replace(/"/g, '\\"')}"\n`,
+          { mode: 0o700 },
+        );
+        await fs.chown(askpass, uid, gid).catch(() => undefined);
+        gitEnv['GIT_ASKPASS'] = askpass;
+        cloneUrl = cloneUrl.replace(/^https:\/\//, 'https://x-access-token@');
+      }
+
+      const cloneRes = await execFileSafe(
+        'git',
+        [
+          'clone',
+          '--depth=1',
+          '--single-branch',
+          '--branch',
+          payload.branch,
+          '--',
+          cloneUrl,
+          releaseDir,
+        ],
+        { env: gitEnv, timeoutMs: 180_000, uid, gid },
+      );
+
+      if (cloneRes.exitCode !== 0) {
+        throw new Error(`Git clone failed: ${cloneRes.stderr}`);
+      }
+
+      const shaRes = await execFileSafe('git', ['-C', releaseDir, 'rev-parse', 'HEAD'], {
+        uid,
+        gid,
+      });
+      const msgRes = await execFileSafe('git', ['-C', releaseDir, 'log', '-1', '--pretty=%s'], {
+        uid,
+        gid,
+      });
+      const authRes = await execFileSafe('git', ['-C', releaseDir, 'log', '-1', '--pretty=%an'], {
+        uid,
+        gid,
+      });
+
+      commitSha = shaRes.stdout.trim() || 'unknown';
+      commitMessage = msgRes.stdout.trim();
+      commitAuthor = authRes.stdout.trim();
+      log('CLONING', 'info', `Checked out commit ${commitSha.slice(0, 12)} — ${commitMessage}`);
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  const workDir = payload.rootDirectory
+    ? path.posix.join(releaseDir, payload.rootDirectory)
+    : releaseDir;
+
+  if (!isPathStrictlyInside(releaseDir, workDir)) {
+    throw new Error('Monorepo rootDirectory escaped release directory');
+  }
+
+  // 3. DETECTING
+  let detectedStack = payload.stackType;
+  await timeStage('DETECTING', async () => {
+    const files = await fs.readdir(workDir);
+    const readJson = async <T>(name: string): Promise<T | null> => {
+      try {
+        return JSON.parse(await fs.readFile(path.posix.join(workDir, name), 'utf8')) as T;
+      } catch {
+        return null;
+      }
+    };
+    const nextCfgName = files.find((f) => /^next\.config\.(js|mjs|ts|cjs)$/.test(f));
+    const nextConfigContent = nextCfgName
+      ? await fs.readFile(path.posix.join(workDir, nextCfgName), 'utf8').catch(() => null)
+      : null;
+
+    const detected = detectStackFromSnapshot({
+      files,
+      packageJson: await readJson('package.json'),
+      composerJson: await readJson('composer.json'),
+      nextConfigContent,
+    });
+    detectedStack = detected.stackType;
+    log('DETECTING', 'info', `Detected stack: ${detected.stackType} (${detected.notes.join(' ')})`);
+  });
+
+  // 4. PREPARING_RELEASE (Env & Shared Symlinks)
+  const sharedEnvFile = path.posix.join(sharedDir, '.env');
+  await timeStage('PREPARING_RELEASE', async () => {
+    const envContent = serializeEnvFile(payload.envVars);
+    await fs.writeFile(sharedEnvFile, envContent, { mode: 0o600 });
+    await fs.chown(sharedEnvFile, uid, gid);
+    await atomicSymlink(sharedEnvFile, path.posix.join(workDir, '.env'));
+
+    for (const relShared of payload.sharedPaths) {
+      if (relShared.includes('..') || path.posix.isAbsolute(relShared)) continue;
+      const sharedTarget = path.posix.join(sharedDir, relShared);
+      const releaseTarget = path.posix.join(workDir, relShared);
+      await fs.mkdir(sharedTarget, { recursive: true });
+      if (relShared === 'storage' && payload.stackType === 'LARAVEL') {
+        for (const sub of [
+          'app/public',
+          'framework/cache/data',
+          'framework/sessions',
+          'framework/views',
+          'logs',
+        ]) {
+          await fs.mkdir(path.posix.join(sharedTarget, sub), { recursive: true });
+        }
+      }
+      await execFileSafe('chown', ['-R', `${uid}:${gid}`, sharedTarget]);
+      await fs.rm(releaseTarget, { recursive: true, force: true });
+      await fs.mkdir(path.posix.dirname(releaseTarget), { recursive: true });
+      await fs.symlink(sharedTarget, releaseTarget);
+    }
+    log('PREPARING_RELEASE', 'info', 'Injected encrypted .env and linked persistent shared paths.');
+  });
+
+  // 5. INSTALLING
+  if (payload.installCommand) {
+    await timeStage('INSTALLING', async () => {
+      log('INSTALLING', 'info', `Running install: ${payload.installCommand}`);
+      const res = await runCappedUserBuildStep(payload.installCommand!, {
+        cwd: workDir,
+        uid,
+        gid,
+        env: payload.envVars,
+        memoryLimitMb: payload.buildMemoryMb,
+        timeoutMs: payload.buildTimeoutMs,
+        onLog: (level, line) => log('INSTALLING', level, line),
+      });
+      if (res.exitCode !== 0) {
+        throw new Error(`Install command failed with exit code ${res.exitCode}`);
+      }
+    });
+  }
+
+  // 6. BUILDING
+  if (payload.buildCommand) {
+    await timeStage('BUILDING', async () => {
+      log('BUILDING', 'info', `Running build: ${payload.buildCommand}`);
+      const res = await runCappedUserBuildStep(payload.buildCommand!, {
+        cwd: workDir,
+        uid,
+        gid,
+        env: payload.envVars,
+        memoryLimitMb: payload.buildMemoryMb,
+        timeoutMs: payload.buildTimeoutMs,
+        onLog: (level, line) => log('BUILDING', level, line),
+      });
+      if (res.exitCode !== 0) {
+        throw new Error(`Build command failed with exit code ${res.exitCode}`);
+      }
+    });
+  }
+
+  // Laravel-specific post-build optimization
+  if (payload.stackType === 'LARAVEL') {
+    const phpBin = payload.phpVersion ? `php${payload.phpVersion}` : 'php';
+    await timeStage('PREPARING_RELEASE', async () => {
+      const artisanSteps = [
+        `${phpBin} artisan storage:link --force || true`,
+        `${phpBin} artisan config:cache`,
+        `${phpBin} artisan route:cache || true`,
+        `${phpBin} artisan view:cache || true`,
+      ];
+      if (payload.runLaravelMigrations) {
+        artisanSteps.push(`${phpBin} artisan migrate --force`);
+      }
+      const res = await runCappedUserBuildStep(artisanSteps.join(' && '), {
+        cwd: workDir,
+        uid,
+        gid,
+        env: payload.envVars,
+        memoryLimitMb: 512,
+        timeoutMs: 120_000,
+        onLog: (level, line) => log('PREPARING_RELEASE', level, line),
+      });
+      if (res.exitCode !== 0) {
+        throw new Error(`Laravel optimization failed (exit ${res.exitCode})`);
+      }
+    });
+  }
+
+  // 7. STARTING_APP + HEALTH_CHECK + SWITCHING_TRAFFIC
+  let activePort: number | null = payload.assignedPort;
+
+  if (payload.runtimeKind === 'node') {
+    const targetPort = payload.standbyPort ?? payload.assignedPort;
+    if (!targetPort || !payload.startCommand) {
+      throw new Error('Node/NestJS/Next SSR runtime requires an assigned port and startCommand');
+    }
+
+    await timeStage('STARTING_APP', async () => {
+      log('STARTING_APP', 'info', `Starting standby systemd unit on 127.0.0.1:${targetPort}`);
+      await startNodeSystemdUnit({
+        domain: payload.domain,
+        hestiaUser: payload.hestiaUser,
+        workDir,
+        startCommand: payload.startCommand!,
+        port: targetPort,
+        envFilePath: sharedEnvFile,
+      });
+    });
+
+    await timeStage('HEALTH_CHECK', async () => {
+      log(
+        'HEALTH_CHECK',
+        'info',
+        `Checking http://127.0.0.1:${targetPort}${payload.healthCheckPath} (timeout ${payload.healthCheckTimeoutSec}s)`,
+      );
+      const health = await pollLocalHealth(
+        targetPort,
+        payload.healthCheckPath,
+        payload.healthCheckTimeoutSec,
+      );
+      if (!health.ok) {
+        const unitName = sanitizeUnitName(payload.domain, targetPort);
+        const tail = await execFileSafe('journalctl', ['-u', unitName, '-n', '30', '--no-pager']);
+        if (tail.stdout) log('HEALTH_CHECK', 'error', tail.stdout.slice(0, 3000));
+        await stopNodeSystemdUnit(payload.domain, targetPort);
+        throw new Error(
+          `Health check failed on port ${targetPort}: ${health.error}. Live traffic untouched.`,
+        );
+      }
+      log('HEALTH_CHECK', 'info', `Health check passed (HTTP ${health.statusCode})`);
+    });
+
+    await timeStage('SWITCHING_TRAFFIC', async () => {
+      await atomicSymlink(workDir, path.posix.join(deployBase, 'current'));
+      await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, 'deploymgr-proxy');
+      await writeNodeProxyInclude(payload.hestiaUser, payload.domain, targetPort);
+      log(
+        'SWITCHING_TRAFFIC',
+        'info',
+        `Nginx reloaded — live traffic routed to port ${targetPort}`,
+      );
+      if (payload.assignedPort && payload.assignedPort !== targetPort) {
+        await stopNodeSystemdUnit(payload.domain, payload.assignedPort);
+        log(
+          'SWITCHING_TRAFFIC',
+          'info',
+          `Drained previous release on port ${payload.assignedPort}`,
+        );
+      }
+      activePort = targetPort;
+    });
+  } else {
+    // Static / SPA / PHP / Laravel zero-downtime atomic symlink switch
+    await timeStage('SWITCHING_TRAFFIC', async () => {
+      const serveRoot = payload.outputDirectory
+        ? path.posix.join(workDir, payload.outputDirectory)
+        : workDir;
+
+      if (!isPathStrictlyInside(workDir, serveRoot)) {
+        throw new Error('outputDirectory escaped release working directory');
+      }
+      await fs.access(serveRoot);
+
+      const currentLink = path.posix.join(deployBase, 'current');
+      await atomicSymlink(serveRoot, currentLink);
+
+      // Protect pre-existing unmanaged public_html before first takeover
+      const publicHtml = path.posix.join(domainBase, 'public_html');
+      const stat = await fs.lstat(publicHtml).catch(() => null);
+      if (stat && !stat.isSymbolicLink()) {
+        const backupPath = path.posix.join(backupsDir, `pre-adopt-${Date.now()}`);
+        await fs.rename(publicHtml, backupPath);
+        log('SWITCHING_TRAFFIC', 'warn', `Backed up pre-existing public_html to ${backupPath}`);
+        await fs.symlink(currentLink, publicHtml);
+      } else if (!stat) {
+        await fs.symlink(currentLink, publicHtml);
+      }
+
+      await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, payload.hestiaTemplate);
+      if (payload.runtimeKind === 'php') {
+        await reloadPhpFpm(payload.phpVersion);
+        log('SWITCHING_TRAFFIC', 'info', 'Reloaded PHP-FPM to flush OPcache cleanly.');
+      }
+      log('SWITCHING_TRAFFIC', 'info', `Atomic symlink switched to release ${payload.releaseId}`);
+    });
+  }
+
+  // 8. CLEANUP (Keep last N releases for instant rollback)
+  await timeStage('CLEANUP', async () => {
+    const entries = await fs.readdir(releasesDir);
+    const withMtime = await Promise.all(
+      entries.map(async (name) => {
+        const full = path.posix.join(releasesDir, name);
+        const s = await fs.stat(full);
+        return { name, full, mtime: s.mtimeMs };
+      }),
+    );
+    withMtime.sort((a, b) => b.mtime - a.mtime);
+    const toRemove = withMtime.slice(Math.max(2, payload.keepReleases));
+    for (const old of toRemove) {
+      if (old.name === payload.releaseId) continue;
+      await fs.rm(old.full, { recursive: true, force: true });
+    }
+    if (toRemove.length > 0) {
+      log('CLEANUP', 'info', `Pruned ${toRemove.length} old release(s).`);
+    }
+  });
+
+  return {
+    commitSha,
+    commitMessage,
+    commitAuthor,
+    releasePath: releaseDir,
+    activePort,
+    detectedStack,
+    stageTimingsMs,
+    logs,
+  };
+}
+
+export async function executeHestiaRollback(payload: BrokerRollbackPayload): Promise<{
+  rolledBackTo: string;
+  activePort: number | null;
+}> {
+  const domainBase = `/home/${payload.hestiaUser}/web/${payload.domain}`;
+  const deployBase = path.posix.join(domainBase, 'deploymgr');
+  const targetReleaseDir = path.posix.join(deployBase, 'releases', payload.targetReleaseId);
+
+  if (!isPathStrictlyInside(path.posix.join(deployBase, 'releases'), targetReleaseDir)) {
+    throw new Error('Invalid rollback target release path');
+  }
+  await fs.access(targetReleaseDir);
+
+  if (payload.runtimeKind === 'node') {
+    if (!payload.assignedPort || !payload.startCommand) {
+      throw new Error('Node rollback requires assignedPort and startCommand');
+    }
+    const envFilePath = path.posix.join(deployBase, 'shared', '.env');
+    await startNodeSystemdUnit({
+      domain: payload.domain,
+      hestiaUser: payload.hestiaUser,
+      workDir: targetReleaseDir,
+      startCommand: payload.startCommand,
+      port: payload.assignedPort,
+      envFilePath,
+    });
+    const health = await pollLocalHealth(payload.assignedPort, payload.healthCheckPath, 30);
+    if (!health.ok) {
+      throw new Error(`Rollback health check failed: ${health.error}`);
+    }
+    await writeNodeProxyInclude(payload.hestiaUser, payload.domain, payload.assignedPort);
+    await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'current'));
+    return { rolledBackTo: payload.targetReleaseId, activePort: payload.assignedPort };
+  }
+
+  const serveRoot = payload.outputDirectory
+    ? path.posix.join(targetReleaseDir, payload.outputDirectory)
+    : targetReleaseDir;
+  await fs.access(serveRoot);
+  await atomicSymlink(serveRoot, path.posix.join(deployBase, 'current'));
+  if (payload.runtimeKind === 'php') {
+    await reloadPhpFpm(payload.phpVersion);
+  }
+  return { rolledBackTo: payload.targetReleaseId, activePort: null };
+}
+
+export async function getSystemdAppLogs(
+  domain: string,
+  port: number,
+  lines = 150,
+): Promise<string> {
+  const unitName = sanitizeUnitName(domain, port);
+  const res = await execFileSafe('journalctl', [
+    '-u',
+    unitName,
+    '-n',
+    String(Math.min(500, Math.max(10, lines))),
+    '--no-pager',
+  ]);
+  return res.stdout || res.stderr || 'No logs available for this service.';
+}
+
+export async function restartSystemdApp(domain: string, port: number): Promise<void> {
+  const unitName = sanitizeUnitName(domain, port);
+  const res = await execFileSafe('systemctl', ['restart', unitName]);
+  if (res.exitCode !== 0) {
+    throw new Error(`Failed to restart ${unitName}: ${res.stderr}`);
+  }
+}

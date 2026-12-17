@@ -1,0 +1,26 @@
+[Unit]
+Description=DeployManager Control Plane API & Dashboard
+After=network.target postgresql.service redis-server.service deploymgr-broker.service
+Requires=deploymgr-broker.service
+
+[Service]
+Type=simple
+User=deploymgr
+Group=deploymgr
+WorkingDirectory=/opt/deploymanager/apps/api
+EnvironmentFile=/etc/deploymgr/deploymgr.env
+Environment=NODE_ENV=production
+Environment=RUN_EMBEDDED_WORKER=false
+ExecStart=/usr/bin/node /opt/deploymanager/apps/api/dist/main.js
+Restart=always
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/deploymgr /var/log/deploymgr
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
