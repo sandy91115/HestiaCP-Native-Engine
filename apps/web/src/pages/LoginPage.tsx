@@ -67,7 +67,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ needsSetup, onAuthenticate
         <form onSubmit={handleSubmit} className="space-y-4">
           {needsSetup && (
             <div>
-              <label htmlFor="auth-name" className="mb-1.5 block text-xs font-medium text-slate-300">
+              <label
+                htmlFor="auth-name"
+                className="mb-1.5 block text-xs font-medium text-slate-300"
+              >
                 Full Name
               </label>
               <input
