@@ -104,23 +104,31 @@ export async function applyHestiaWebTemplate(
   template: HestiaTemplate,
 ): Promise<void> {
   const nginxTplDir = '/usr/local/hestia/data/templates/web/nginx';
+  let resolvedTemplate: string = template;
   const tplFile = path.posix.join(nginxTplDir, `${template}.tpl`);
   try {
     await fs.access(tplFile);
   } catch {
-    // Template not installed yet — skip silently so deployments still work with default + includes
-    return;
+    // Fall back to Hestia's built-in "default" template for plain PHP so static templates don't stick
+    if (template === 'deploymgr-php') {
+      resolvedTemplate = 'default';
+    } else {
+      return;
+    }
   }
 
   // Try proxy template first (Nginx+Apache hybrid), fall back to pure Nginx web template
   const resProxy = await execFileSafe(
     path.posix.join(HESTIA_BIN, 'v-change-web-domain-proxy-tpl'),
-    [hestiaUser, domain, template, 'yes'],
+    [hestiaUser, domain, resolvedTemplate, 'yes'],
   );
   if (resProxy.exitCode !== 0) {
-    await runHestiaCmd('v-change-web-domain-tpl', [hestiaUser, domain, template, 'yes']).catch(
-      () => undefined,
-    );
+    await runHestiaCmd('v-change-web-domain-tpl', [
+      hestiaUser,
+      domain,
+      resolvedTemplate,
+      'yes',
+    ]).catch(() => undefined);
   }
 }
 

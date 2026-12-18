@@ -47,6 +47,7 @@ pnpm build
 echo "==> [4/6] Syncing PostgreSQL schema & indexes..."
 pnpm --filter @deploymgr/api exec prisma db push
 chown -R deploymgr:deploymgr "${INSTALL_DIR}"
+mkdir -p /var/cache/deploymgr && chmod 1777 /var/cache/deploymgr
 
 echo "==> [5/6] Syncing HestiaCP templates & systemd units..."
 TPL_DIR="/usr/local/hestia/data/templates/web/nginx"

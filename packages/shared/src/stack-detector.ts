@@ -50,8 +50,8 @@ function installCmdForJs(pm: 'pnpm' | 'yarn' | 'npm', hasLockfile: boolean): str
     return hasLockfile ? 'yarn install --frozen-lockfile || yarn install' : 'yarn install';
   }
   return hasLockfile
-    ? 'npm ci --no-audit --no-fund || npm install --no-audit --no-fund'
-    : 'npm install --no-audit --no-fund';
+    ? 'npm ci --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps'
+    : 'npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps';
 }
 
 function runCmdForJs(pm: 'pnpm' | 'yarn' | 'npm', script: string): string {

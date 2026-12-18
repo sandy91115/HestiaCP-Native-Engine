@@ -62,7 +62,8 @@ async function pollLocalHealth(
           (res) => {
             res.resume();
             const code = res.statusCode ?? 500;
-            resolve({ ok: code >= 200 && code < 400, statusCode: code });
+            // Any non-5xx HTTP response proves the app booted and is serving traffic
+            resolve({ ok: code >= 200 && code < 500, statusCode: code });
           },
         );
         req.on('error', (err) => resolve({ ok: false, error: err.message }));
@@ -546,15 +547,47 @@ export async function executeHestiaDeploy(
   } else {
     // Static / SPA / PHP / Laravel zero-downtime atomic symlink switch
     await timeStage('SWITCHING_TRAFFIC', async () => {
-      const serveRoot = effectiveOutput ? path.posix.join(workDir, effectiveOutput) : workDir;
+      let serveRoot = effectiveOutput ? path.posix.join(workDir, effectiveOutput) : workDir;
 
       if (!isPathStrictlyInside(workDir, serveRoot)) {
         throw new Error('outputDirectory escaped release working directory');
       }
-      await fs.access(serveRoot);
+
+      try {
+        await fs.access(serveRoot);
+      } catch {
+        if (effectiveRuntime === 'static' && effectiveOutput) {
+          let found: string | null = null;
+          for (const candidate of ['dist', 'build', 'out']) {
+            const p = path.posix.join(workDir, candidate);
+            try {
+              await fs.access(p);
+              found = p;
+              break;
+            } catch {
+              // continue
+            }
+          }
+          if (found) {
+            serveRoot = found;
+            log(
+              'SWITCHING_TRAFFIC',
+              'warn',
+              `Output directory "${effectiveOutput}" not found; serving "${path.posix.basename(found)}" instead.`,
+            );
+          } else {
+            throw new Error(
+              `Build output directory "${effectiveOutput}" was not created by the build command.`,
+            );
+          }
+        } else {
+          throw new Error(`Expected serve directory "${serveRoot}" does not exist.`);
+        }
+      }
 
       const currentLink = path.posix.join(deployBase, 'current');
-      await fs.chmod(serveRoot, 0o755).catch(() => undefined);
+      await execFileSafe('chmod', ['-R', 'a+rX', serveRoot]).catch(() => undefined);
+      await fs.chmod(sharedEnvFile, 0o600).catch(() => undefined);
       await atomicSymlink(serveRoot, currentLink, { uid, gid });
 
       // Protect pre-existing unmanaged public_html before first takeover
