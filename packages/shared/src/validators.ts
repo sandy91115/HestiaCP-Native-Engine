@@ -6,9 +6,9 @@ import { z } from 'zod';
 export const DOMAIN_REGEX = /^(?!-)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 /**
- * Strict HestiaCP Linux username validation.
+ * Strict HestiaCP Linux username validation (allows mixed-case HestiaCP usernames like LDMwebsite).
  */
-export const HESTIA_USER_REGEX = /^[a-z][a-z0-9_-]{0,31}$/;
+export const HESTIA_USER_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 
 /**
  * Safe Git branch name validation (blocks leading '-', '..', whitespace, control chars, shell chars).

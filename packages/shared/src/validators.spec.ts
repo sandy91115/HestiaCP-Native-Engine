@@ -25,6 +25,7 @@ describe('Security Validators', () => {
 
   it('validates Hestia usernames and repo URLs strictly', () => {
     expect(hestiaUserSchema.safeParse('client_web1').success).toBe(true);
+    expect(hestiaUserSchema.safeParse('LDMwebsite').success).toBe(true);
     expect(hestiaUserSchema.safeParse('root;id').success).toBe(false);
     expect(gitRepoUrlSchema.safeParse('https://github.com/org/my-app.git').success).toBe(true);
     expect(gitRepoUrlSchema.safeParse('git@github.com:org/my-app.git').success).toBe(true);
