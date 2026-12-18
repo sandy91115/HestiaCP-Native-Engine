@@ -86,14 +86,53 @@ Expected health output:
 
 ---
 
-## Updating Production Later
+## Step 3 — Automated CI/CD Deployments (GitHub Actions)
+
+This repository includes two GitHub Actions workflows:
+
+- `.github/workflows/ci.yml` — Runs Prettier format checks, Prisma schema validation, monorepo build, unit tests, and shell syntax checks on pull requests and feature branches.
+- `.github/workflows/deploy.yml` — Runs automatically on every `push` to `main` (or manual `workflow_dispatch`), verifies build + tests, syncs code via `rsync` to `/opt/deploymanager`, runs `infra/hestia/update.sh` (install, Prisma generate/push, build, restart services), and verifies `/api/health`.
+
+### 3.1 One-Time SSH Deploy Key Setup on VPS
+
+SSH into your HestiaCP VPS as `root` and run:
 
 ```bash
-cd /opt/deploymanager
-git pull origin main
-pnpm install --frozen-lockfile
-pnpm --filter @deploymgr/api db:generate
-pnpm build
-pnpm --filter @deploymgr/api exec prisma db push
-sudo systemctl restart deploymgr-broker deploymgr-api deploymgr-worker
+ssh-keygen -t ed25519 -f /root/.ssh/deploymgr_gha -N "" -C "github-actions-deploymanager"
+cat /root/.ssh/deploymgr_gha.pub >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+cat /root/.ssh/deploymgr_gha
+```
+
+Copy the entire printed private key (including `-----BEGIN OPENSSH PRIVATE KEY-----` and `-----END OPENSSH PRIVATE KEY-----`).
+
+### 3.2 Add GitHub Repository Secrets
+
+In your GitHub repository → **Settings → Secrets and variables → Actions → New repository secret**, add:
+
+| Secret Name   | Value                                             | Required                      |
+| ------------- | ------------------------------------------------- | ----------------------------- |
+| `VPS_HOST`    | Your VPS hostname or IP (e.g. `server1.nfcbc.in`) | Yes                           |
+| `VPS_USER`    | `root`                                            | Optional (defaults to `root`) |
+| `VPS_SSH_KEY` | Full contents of `/root/.ssh/deploymgr_gha`       | Yes                           |
+| `VPS_PORT`    | SSH port (e.g. `22`)                              | Optional (defaults to `22`)   |
+
+### 3.3 Trigger Automatic Production Deploys
+
+From your local repo:
+
+```bash
+git add .
+git commit -m "feat: add GitHub Actions auto-deploy workflow"
+git push origin main
+```
+
+Watch the live deployment under your GitHub repo's **Actions** tab. Every subsequent `git push origin main` will automatically test, deploy, migrate, restart, and health-check your production control plane without overwriting `/etc/deploymgr/deploymgr.env`.
+
+---
+
+## Updating Production Manually (Fallback)
+
+```bash
+sudo bash /opt/deploymanager/infra/hestia/update.sh
 ```
