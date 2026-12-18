@@ -61,6 +61,8 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
+          VPS_HOST="$(printf '%s' "$VPS_HOST" | tr -d '[:space:]')"
+          VPS_PORT="$(printf '%s' "$VPS_PORT" | tr -d '[:space:]')"
           if [ -z "$VPS_HOST" ] || [ -z "$VPS_SSH_KEY" ]; then
             echo "::error::Missing required GitHub Secrets (VPS_HOST and VPS_SSH_KEY). Add them in Settings -> Secrets and variables -> Actions."
             exit 1
@@ -69,6 +71,12 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
+          if ! ssh-keygen -y -f ~/.ssh/id_deploy >/dev/null 2>&1; then
+            echo "::error::VPS_SSH_KEY is not a valid OpenSSH private key (make sure you pasted the private key with BEGIN/END headers, not the .pub file)."
+            exit 1
+          fi
+          echo "Loaded deploy key fingerprint:"
+          ssh-keygen -lf ~/.ssh/id_deploy
           ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
 
       - name: Sync source code to /opt/deploymanager via rsync
@@ -77,6 +85,9 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
+          VPS_HOST="$(printf '%s' "$VPS_HOST" | tr -d '[:space:]')"
+          VPS_USER="$(printf '%s' "$VPS_USER" | tr -d '[:space:]')"
+          VPS_PORT="$(printf '%s' "$VPS_PORT" | tr -d '[:space:]')"
           rsync -az --delete \
             --exclude '.git' \
             --exclude '.env' \
@@ -85,7 +96,7 @@ jobs:
             --exclude 'packages/*/node_modules' \
             --exclude 'apps/*/dist' \
             --exclude 'packages/*/dist' \
-            -e "ssh -i ~/.ssh/id_deploy -p ${VPS_PORT} -o StrictHostKeyChecking=yes" \
+            -e "ssh -i ~/.ssh/id_deploy -p ${VPS_PORT} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
             ./ "${VPS_USER}@${VPS_HOST}:/opt/deploymanager/"
 
       - name: Build, migrate, restart services & verify health on VPS
@@ -94,6 +105,9 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
-          ssh -i ~/.ssh/id_deploy -p "${VPS_PORT}" -o StrictHostKeyChecking=yes \
+          VPS_HOST="$(printf '%s' "$VPS_HOST" | tr -d '[:space:]')"
+          VPS_USER="$(printf '%s' "$VPS_USER" | tr -d '[:space:]')"
+          VPS_PORT="$(printf '%s' "$VPS_PORT" | tr -d '[:space:]')"
+          ssh -i ~/.ssh/id_deploy -p "${VPS_PORT}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "${VPS_USER}@${VPS_HOST}" \
             'if [ "$(id -u)" -eq 0 ]; then bash /opt/deploymanager/infra/hestia/update.sh; else sudo bash /opt/deploymanager/infra/hestia/update.sh; fi'
