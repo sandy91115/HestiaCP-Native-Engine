@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import type { Job } from 'bullmq';
@@ -17,7 +17,7 @@ import { DEPLOYMENTS_QUEUE, type DeployJobData } from './deployments.service';
 @Processor(DEPLOYMENTS_QUEUE, {
   concurrency: Number(process.env['DEPLOY_CONCURRENCY'] ?? 2),
 })
-export class DeploymentsProcessor extends WorkerHost {
+export class DeploymentsProcessor extends WorkerHost implements OnModuleInit {
   private readonly logger = new Logger(DeploymentsProcessor.name);
   private readonly buildMemoryMb: number;
   private readonly buildTimeoutMs: number;
@@ -37,6 +37,45 @@ export class DeploymentsProcessor extends WorkerHost {
     this.buildMemoryMb = Number(this.config.get<string>('DEPLOY_BUILD_MEMORY_MB') ?? 1536);
     this.buildTimeoutMs = Number(this.config.get<string>('DEPLOY_BUILD_TIMEOUT_MS') ?? 600_000);
     this.keepReleases = Number(this.config.get<string>('DEPLOY_KEEP_RELEASES') ?? 5);
+  }
+
+  /**
+   * On worker startup, release any orphaned project Redis locks and mark interrupted RUNNING
+   * deployments as FAILED so a service restart never leaves a domain deadlocked.
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      const lockKeys = await this.redis.client.keys('deploymgr:lock:project:*');
+      if (lockKeys.length > 0) {
+        await this.redis.client.del(...lockKeys);
+        this.logger.warn(`Cleared ${lockKeys.length} orphaned project lock(s) on worker startup`);
+      }
+
+      const stale = await this.prisma.deployment.findMany({
+        where: { status: 'RUNNING' },
+        select: { id: true, projectId: true },
+      });
+      if (stale.length > 0) {
+        const now = new Date();
+        await this.prisma.deployment.updateMany({
+          where: { id: { in: stale.map((s) => s.id) } },
+          data: {
+            status: 'FAILED',
+            errorSummary: 'Deployment worker restarted while job was in progress. Re-run deploy.',
+            finishedAt: now,
+          },
+        });
+        await this.prisma.project.updateMany({
+          where: { id: { in: stale.map((s) => s.projectId) }, status: 'DEPLOYING' },
+          data: { status: 'FAILED', lastError: 'Worker restarted mid-deployment' },
+        });
+        this.logger.warn(`Recovered ${stale.length} interrupted RUNNING deployment(s) on startup`);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Startup recovery check skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**

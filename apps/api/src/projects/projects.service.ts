@@ -746,9 +746,11 @@ export class ProjectsService {
 
   async getProjectRuntimeLogs(actor: AuthenticatedUser, projectId: string) {
     const project = await this.assertAccess(actor, projectId);
-    if (project.runtimeKind !== 'node' || !project.assignedPort) {
-      return { logs: 'Runtime process logs apply to Node.js / NestJS / Next.js SSR services.' };
-    }
-    return this.broker.getAppLogs(project.domain, project.assignedPort, 150);
+    return this.broker.getAppLogs(
+      project.domain,
+      project.runtimeKind === 'node' ? project.assignedPort : null,
+      150,
+      project.hestiaUser,
+    );
   }
 }

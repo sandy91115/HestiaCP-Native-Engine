@@ -869,7 +869,9 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
         <div className="dm-card space-y-3 p-6">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-[17px] font-semibold text-[#F4F4F5]">
-              Runtime Service Output (journald)
+              {project.runtimeKind === 'node'
+                ? 'Runtime Service Output (journald)'
+                : 'Domain Runtime & Error Logs (Apache / Nginx / Laravel)'}
             </h2>
             <button
               type="button"

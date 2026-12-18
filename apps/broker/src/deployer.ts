@@ -688,6 +688,42 @@ export async function getSystemdAppLogs(
   return res.stdout || res.stderr || 'No logs available for this service.';
 }
 
+export async function getDomainWebLogs(
+  domain: string,
+  hestiaUser?: string,
+  lines = 80,
+): Promise<string> {
+  const count = String(Math.min(300, Math.max(10, lines)));
+  const candidates: Array<{ label: string; file: string }> = [
+    { label: 'Apache / PHP Error Log', file: `/var/log/apache2/domains/${domain}.error.log` },
+    { label: 'Nginx Error Log', file: `/var/log/nginx/domains/${domain}.error.log` },
+  ];
+  if (hestiaUser) {
+    candidates.push({
+      label: 'Laravel Application Log',
+      file: `/home/${hestiaUser}/web/${domain}/deploymgr/shared/storage/logs/laravel.log`,
+    });
+  }
+
+  const sections: string[] = [];
+  for (const c of candidates) {
+    try {
+      await fs.access(c.file);
+      const res = await execFileSafe('tail', ['-n', count, c.file]);
+      const out = res.stdout.trim();
+      if (out) {
+        sections.push(`=== ${c.label} (${c.file}) ===\n${out}`);
+      }
+    } catch {
+      // Log file does not exist yet
+    }
+  }
+
+  return sections.length > 0
+    ? sections.join('\n\n')
+    : `No Apache, Nginx, or Laravel error logs recorded yet for ${domain}.`;
+}
+
 export async function restartSystemdApp(domain: string, port: number): Promise<void> {
   const unitName = sanitizeUnitName(domain, port);
   const res = await execFileSafe('systemctl', ['restart', unitName]);

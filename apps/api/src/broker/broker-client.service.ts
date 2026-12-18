@@ -124,6 +124,14 @@ export class BrokerClientService {
           reject(new Error(`Unix broker connection failed (${this.socketPath}): ${err.message}`));
         }
       });
+
+      socket.on('close', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Unix broker closed connection before replying to "${action}"`));
+        }
+      });
     });
   }
 
@@ -175,8 +183,8 @@ export class BrokerClientService {
     return this.call<{ restarted: boolean }>('restart_app', { domain, port });
   }
 
-  getAppLogs(domain: string, port: number, lines = 150) {
-    return this.call<{ logs: string }>('get_app_logs', { domain, port, lines });
+  getAppLogs(domain: string, port: number | null, lines = 150, hestiaUser?: string) {
+    return this.call<{ logs: string }>('get_app_logs', { domain, port, lines, hestiaUser });
   }
 
   private async handleMock<TRes>(

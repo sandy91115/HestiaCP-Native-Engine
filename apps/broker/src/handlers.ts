@@ -18,6 +18,7 @@ import {
 import {
   executeHestiaDeploy,
   executeHestiaRollback,
+  getDomainWebLogs,
   getSystemdAppLogs,
   restartSystemdApp,
 } from './deployer';
@@ -96,6 +97,13 @@ const appUnitPayloadSchema = z.object({
   lines: z.number().int().min(10).max(500).optional(),
 });
 
+const appLogsPayloadSchema = z.object({
+  domain: domainSchema,
+  port: portSchema.nullable().optional(),
+  hestiaUser: hestiaUserSchema.optional(),
+  lines: z.number().int().min(10).max(500).optional(),
+});
+
 export async function dispatchBrokerRequest(req: BrokerRequest): Promise<BrokerResponse> {
   try {
     switch (req.action) {
@@ -144,8 +152,10 @@ export async function dispatchBrokerRequest(req: BrokerRequest): Promise<BrokerR
       }
 
       case 'get_app_logs': {
-        const payload = appUnitPayloadSchema.parse(req.payload);
-        const output = await getSystemdAppLogs(payload.domain, payload.port, payload.lines);
+        const payload = appLogsPayloadSchema.parse(req.payload);
+        const output = payload.port
+          ? await getSystemdAppLogs(payload.domain, payload.port, payload.lines)
+          : await getDomainWebLogs(payload.domain, payload.hestiaUser, payload.lines);
         return { id: req.id, ok: true, data: { logs: output } };
       }
 
