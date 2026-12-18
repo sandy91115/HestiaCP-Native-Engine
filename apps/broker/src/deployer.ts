@@ -133,9 +133,18 @@ async function stopNodeSystemdUnit(domain: string, port: number): Promise<void> 
   await execFileSafe('systemctl', ['daemon-reload']).catch(() => undefined);
 }
 
-async function atomicSymlink(target: string, linkPath: string): Promise<void> {
+async function atomicSymlink(
+  target: string,
+  linkPath: string,
+  owner?: { uid: number; gid: number },
+): Promise<void> {
   const tmpLink = `${linkPath}.tmp.${Date.now()}`;
   await fs.symlink(target, tmpLink);
+  if (owner) {
+    await execFileSafe('chown', ['-h', `${owner.uid}:${owner.gid}`, tmpLink]).catch(
+      () => undefined,
+    );
+  }
   const mvRes = await execFileSafe('mv', ['-Tf', tmpLink, linkPath]);
   if (mvRes.exitCode !== 0) {
     await fs.unlink(tmpLink).catch(() => undefined);
@@ -181,6 +190,8 @@ export async function executeHestiaDeploy(
     await fs.mkdir(releasesDir, { recursive: true });
     await fs.mkdir(sharedDir, { recursive: true });
     await fs.mkdir(backupsDir, { recursive: true });
+    await fs.chmod(deployBase, 0o755).catch(() => undefined);
+    await fs.chmod(releasesDir, 0o755).catch(() => undefined);
     await execFileSafe('chown', ['-R', `${uid}:${gid}`, deployBase]);
   });
 
@@ -192,26 +203,30 @@ export async function executeHestiaDeploy(
   await timeStage('CLONING', async () => {
     log('CLONING', 'info', `Cloning ${payload.repoUrl} (branch: ${payload.branch})`);
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'deploymgr-cred-'));
-    const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-    let cloneUrl = payload.repoUrl;
+    await fs.chown(tempDir, uid, gid).catch(() => undefined);
+    await fs.chmod(tempDir, 0o700).catch(() => undefined);
+    const userHome = `/home/${payload.hestiaUser}`;
+    const gitEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: userHome,
+      GIT_TERMINAL_PROMPT: '0',
+    };
+    const cloneUrl = payload.repoUrl;
 
     try {
       if (payload.sshPrivateKey) {
         const keyFile = path.join(tempDir, 'id_ed25519');
+        const knownHosts = path.join(tempDir, 'known_hosts');
         await fs.writeFile(keyFile, `${payload.sshPrivateKey.trim()}\n`, { mode: 0o600 });
         await fs.chown(keyFile, uid, gid).catch(() => undefined);
         gitEnv['GIT_SSH_COMMAND'] =
-          `ssh -i ${keyFile} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
+          `ssh -i ${keyFile} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${knownHosts}`;
       } else if (payload.httpAuthToken && cloneUrl.startsWith('https://')) {
-        const askpass = path.join(tempDir, 'askpass.sh');
-        await fs.writeFile(
-          askpass,
-          `#!/bin/sh\necho "${payload.httpAuthToken.replace(/"/g, '\\"')}"\n`,
-          { mode: 0o700 },
-        );
-        await fs.chown(askpass, uid, gid).catch(() => undefined);
-        gitEnv['GIT_ASKPASS'] = askpass;
-        cloneUrl = cloneUrl.replace(/^https:\/\//, 'https://x-access-token@');
+        const repoOrigin = new URL(cloneUrl).origin;
+        const basicAuth = Buffer.from(`x-access-token:${payload.httpAuthToken}`).toString('base64');
+        gitEnv['GIT_CONFIG_COUNT'] = '1';
+        gitEnv['GIT_CONFIG_KEY_0'] = `http.${repoOrigin}/.extraheader`;
+        gitEnv['GIT_CONFIG_VALUE_0'] = `Authorization: Basic ${basicAuth}`;
       }
 
       const cloneRes = await execFileSafe(
@@ -233,15 +248,21 @@ export async function executeHestiaDeploy(
         throw new Error(`Git clone failed: ${cloneRes.stderr}`);
       }
 
+      await fs.chmod(releaseDir, 0o755).catch(() => undefined);
+
+      const metaEnv: NodeJS.ProcessEnv = { ...process.env, HOME: userHome };
       const shaRes = await execFileSafe('git', ['-C', releaseDir, 'rev-parse', 'HEAD'], {
+        env: metaEnv,
         uid,
         gid,
       });
       const msgRes = await execFileSafe('git', ['-C', releaseDir, 'log', '-1', '--pretty=%s'], {
+        env: metaEnv,
         uid,
         gid,
       });
       const authRes = await execFileSafe('git', ['-C', releaseDir, 'log', '-1', '--pretty=%an'], {
+        env: metaEnv,
         uid,
         gid,
       });
@@ -295,7 +316,9 @@ export async function executeHestiaDeploy(
     const envContent = serializeEnvFile(payload.envVars);
     await fs.writeFile(sharedEnvFile, envContent, { mode: 0o600 });
     await fs.chown(sharedEnvFile, uid, gid);
-    await atomicSymlink(sharedEnvFile, path.posix.join(workDir, '.env'));
+    if (Object.keys(payload.envVars).length > 0 || payload.runtimeKind !== 'static') {
+      await atomicSymlink(sharedEnvFile, path.posix.join(workDir, '.env'), { uid, gid });
+    }
 
     for (const relShared of payload.sharedPaths) {
       if (relShared.includes('..') || path.posix.isAbsolute(relShared)) continue;
@@ -432,7 +455,7 @@ export async function executeHestiaDeploy(
     });
 
     await timeStage('SWITCHING_TRAFFIC', async () => {
-      await atomicSymlink(workDir, path.posix.join(deployBase, 'current'));
+      await atomicSymlink(workDir, path.posix.join(deployBase, 'current'), { uid, gid });
       await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, 'deploymgr-proxy');
       await writeNodeProxyInclude(payload.hestiaUser, payload.domain, targetPort);
       log(
@@ -463,7 +486,8 @@ export async function executeHestiaDeploy(
       await fs.access(serveRoot);
 
       const currentLink = path.posix.join(deployBase, 'current');
-      await atomicSymlink(serveRoot, currentLink);
+      await fs.chmod(serveRoot, 0o755).catch(() => undefined);
+      await atomicSymlink(serveRoot, currentLink, { uid, gid });
 
       // Protect pre-existing unmanaged public_html before first takeover
       const publicHtml = path.posix.join(domainBase, 'public_html');
@@ -473,8 +497,12 @@ export async function executeHestiaDeploy(
         await fs.rename(publicHtml, backupPath);
         log('SWITCHING_TRAFFIC', 'warn', `Backed up pre-existing public_html to ${backupPath}`);
         await fs.symlink(currentLink, publicHtml);
+        await execFileSafe('chown', ['-h', `${uid}:${gid}`, publicHtml]).catch(() => undefined);
       } else if (!stat) {
         await fs.symlink(currentLink, publicHtml);
+        await execFileSafe('chown', ['-h', `${uid}:${gid}`, publicHtml]).catch(() => undefined);
+      } else {
+        await execFileSafe('chown', ['-h', `${uid}:${gid}`, publicHtml]).catch(() => undefined);
       }
 
       await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, payload.hestiaTemplate);
@@ -531,6 +559,7 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
     throw new Error('Invalid rollback target release path');
   }
   await fs.access(targetReleaseDir);
+  const { uid, gid } = await resolveLinuxUserIds(payload.hestiaUser);
 
   if (payload.runtimeKind === 'node') {
     if (!payload.assignedPort || !payload.startCommand) {
@@ -550,7 +579,7 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
       throw new Error(`Rollback health check failed: ${health.error}`);
     }
     await writeNodeProxyInclude(payload.hestiaUser, payload.domain, payload.assignedPort);
-    await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'current'));
+    await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'current'), { uid, gid });
     return { rolledBackTo: payload.targetReleaseId, activePort: payload.assignedPort };
   }
 
@@ -558,7 +587,7 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
     ? path.posix.join(targetReleaseDir, payload.outputDirectory)
     : targetReleaseDir;
   await fs.access(serveRoot);
-  await atomicSymlink(serveRoot, path.posix.join(deployBase, 'current'));
+  await atomicSymlink(serveRoot, path.posix.join(deployBase, 'current'), { uid, gid });
   if (payload.runtimeKind === 'php') {
     await reloadPhpFpm(payload.phpVersion);
   }

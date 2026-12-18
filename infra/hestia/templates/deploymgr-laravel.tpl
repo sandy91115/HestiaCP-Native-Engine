@@ -15,8 +15,9 @@ server {
         return 404;
     }
 
+    include %home%/%user%/conf/web/%domain%/nginx.forcessl.conf*;
+
     location / {
-        try_files $uri $uri/ /index.php?$query_string;
         proxy_pass http://%ip%:%web_port%;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

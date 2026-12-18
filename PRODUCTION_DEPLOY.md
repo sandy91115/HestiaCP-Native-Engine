@@ -99,6 +99,7 @@ SSH into your HestiaCP VPS as `root` and run:
 
 ```bash
 ssh-keygen -t ed25519 -f /root/.ssh/deploymgr_gha -N "" -C "github-actions-deploymanager"
+printf '\n' >> /root/.ssh/authorized_keys
 cat /root/.ssh/deploymgr_gha.pub >> /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
 cat /root/.ssh/deploymgr_gha

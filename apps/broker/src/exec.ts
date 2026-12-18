@@ -76,7 +76,6 @@ export async function runCappedUserBuildStep(
   const mergedEnv: NodeJS.ProcessEnv = {
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     HOME: options.cwd,
-    NODE_ENV: 'production',
     CI: 'true',
     NODE_OPTIONS: `--max-old-space-size=${heapLimitMb}`,
     npm_config_cache: '/var/cache/deploymgr/npm',
