@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import * as fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -73,14 +74,30 @@ export async function runCappedUserBuildStep(
   options: BuildCommandOptions,
 ): Promise<ExecResult> {
   const heapLimitMb = Math.max(512, Math.floor(options.memoryLimitMb * 0.8));
+  const cacheRoot =
+    options.uid !== undefined ? `/var/cache/deploymgr/u-${options.uid}` : '/var/cache/deploymgr';
+  const npmCache = `${cacheRoot}/npm`;
+  const pnpmCache = `${cacheRoot}/pnpm`;
+  const composerCache = `${cacheRoot}/composer`;
+
+  if (options.uid !== undefined && options.gid !== undefined) {
+    await fs.mkdir(npmCache, { recursive: true }).catch(() => undefined);
+    await fs.mkdir(pnpmCache, { recursive: true }).catch(() => undefined);
+    await fs.mkdir(composerCache, { recursive: true }).catch(() => undefined);
+    await fs.chown(cacheRoot, options.uid, options.gid).catch(() => undefined);
+    await fs.chown(npmCache, options.uid, options.gid).catch(() => undefined);
+    await fs.chown(pnpmCache, options.uid, options.gid).catch(() => undefined);
+    await fs.chown(composerCache, options.uid, options.gid).catch(() => undefined);
+  }
+
   const mergedEnv: NodeJS.ProcessEnv = {
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     HOME: options.cwd,
     CI: 'true',
     NODE_OPTIONS: `--max-old-space-size=${heapLimitMb}`,
-    npm_config_cache: '/var/cache/deploymgr/npm',
-    PNPM_STORE_DIR: '/var/cache/deploymgr/pnpm',
-    COMPOSER_CACHE_DIR: '/var/cache/deploymgr/composer',
+    npm_config_cache: npmCache,
+    PNPM_STORE_DIR: pnpmCache,
+    COMPOSER_CACHE_DIR: composerCache,
     ...options.env,
   };
 
