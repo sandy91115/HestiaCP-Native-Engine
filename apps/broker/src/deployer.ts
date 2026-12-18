@@ -10,7 +10,12 @@ import {
   isPathStrictlyInside,
 } from '@deploymgr/shared';
 import { execFileSafe, resolveLinuxUserIds, runCappedUserBuildStep } from './exec';
-import { applyHestiaWebTemplate, reloadPhpFpm, writeNodeProxyInclude } from './hestia';
+import {
+  applyHestiaWebTemplate,
+  ensurePhpFpmOpenBasedir,
+  reloadPhpFpm,
+  writeNodeProxyInclude,
+} from './hestia';
 
 interface LogEntry {
   stage: string;
@@ -570,7 +575,15 @@ export async function executeHestiaDeploy(
 
       await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, effectiveTemplate);
       if (effectiveRuntime === 'php') {
-        await reloadPhpFpm(payload.phpVersion);
+        const fpm = await ensurePhpFpmOpenBasedir(payload.hestiaUser, payload.domain);
+        if (fpm.updatedVersions.length > 0) {
+          log(
+            'SWITCHING_TRAFFIC',
+            'info',
+            `Added deploymgr release path to PHP-FPM open_basedir (PHP ${fpm.updatedVersions.join(', ')}).`,
+          );
+        }
+        await reloadPhpFpm(payload.phpVersion, fpm.activeVersions);
         log('SWITCHING_TRAFFIC', 'info', 'Reloaded PHP-FPM to flush OPcache cleanly.');
       }
       log('SWITCHING_TRAFFIC', 'info', `Atomic symlink switched to release ${payload.releaseId}`);
@@ -653,7 +666,8 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
   await fs.access(serveRoot);
   await atomicSymlink(serveRoot, path.posix.join(deployBase, 'current'), { uid, gid });
   if (payload.runtimeKind === 'php') {
-    await reloadPhpFpm(payload.phpVersion);
+    const fpm = await ensurePhpFpmOpenBasedir(payload.hestiaUser, payload.domain);
+    await reloadPhpFpm(payload.phpVersion, fpm.activeVersions);
   }
   return { rolledBackTo: payload.targetReleaseId, activePort: null };
 }

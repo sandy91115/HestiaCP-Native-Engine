@@ -183,13 +183,73 @@ export async function writeNodeProxyInclude(
   }
 }
 
-export async function reloadPhpFpm(phpVersion: string | null): Promise<void> {
-  if (phpVersion) {
-    const service = `php${phpVersion}-fpm`;
-    await execFileSafe('systemctl', ['reload', service]);
-    return;
+/**
+ * Ensures HestiaCP PHP-FPM pool configs for a domain include its `deploymgr` directory in
+ * `open_basedir`, allowing atomic symlinked releases (Laravel vendor/, storage/, .env) to boot.
+ * Returns the list of PHP versions whose pool files exist for this domain.
+ */
+export async function ensurePhpFpmOpenBasedir(
+  hestiaUser: string,
+  domain: string,
+): Promise<{ updatedVersions: string[]; activeVersions: string[] }> {
+  const deployBase = `/home/${hestiaUser}/web/${domain}/deploymgr`;
+  const updatedVersions: string[] = [];
+  const activeVersions: string[] = [];
+
+  let phpDirs: string[] = [];
+  try {
+    phpDirs = await fs.readdir('/etc/php');
+  } catch {
+    return { updatedVersions, activeVersions };
   }
-  for (const ver of ['8.4', '8.3', '8.2', '8.1']) {
+
+  for (const ver of phpDirs) {
+    if (!/^\d+\.\d+$/.test(ver)) continue;
+    const poolFile = path.posix.join('/etc/php', ver, 'fpm', 'pool.d', `${domain}.conf`);
+    let content: string;
+    try {
+      content = await fs.readFile(poolFile, 'utf8');
+    } catch {
+      continue;
+    }
+
+    activeVersions.push(ver);
+
+    const updated = content.replace(
+      /^(php_admin_value\[open_basedir\]\s*=\s*)(.+)$/gm,
+      (fullLine, prefix: string, pathsStr: string) => {
+        const trimmed = pathsStr.trim();
+        const isQuoted =
+          (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+          (trimmed.startsWith("'") && trimmed.endsWith("'"));
+        const quote = isQuoted ? trimmed[0] : '';
+        const inner = isQuoted ? trimmed.slice(1, -1) : trimmed;
+        if (inner === 'none' || inner.split(':').includes(deployBase)) {
+          return fullLine;
+        }
+        return `${prefix}${quote}${inner}:${deployBase}${quote}`;
+      },
+    );
+
+    if (updated !== content) {
+      await fs.writeFile(poolFile, updated, { mode: 0o644 });
+      updatedVersions.push(ver);
+    }
+  }
+
+  return { updatedVersions, activeVersions };
+}
+
+export async function reloadPhpFpm(
+  phpVersion: string | null,
+  extraVersions: string[] = [],
+): Promise<void> {
+  const versions = new Set<string>(extraVersions);
+  if (phpVersion) versions.add(phpVersion);
+  if (versions.size === 0) {
+    for (const ver of ['8.4', '8.3', '8.2', '8.1']) versions.add(ver);
+  }
+  for (const ver of versions) {
     await execFileSafe('systemctl', ['reload', `php${ver}-fpm`]).catch(() => undefined);
   }
 }
