@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import {
   type BrokerDeployResult,
   type BrokerExecuteDeployPayload,
+  type BrokerLaravelActionPayload,
+  type BrokerLaravelActionResult,
   type BrokerRollbackPayload,
   detectStackFromSnapshot,
   isPathStrictlyInside,
@@ -481,6 +483,16 @@ export async function executeHestiaDeploy(
     });
   }
 
+  // Prune build-only node_modules for PHP/Static apps with an output directory (saves ~150-300MB/release)
+  if ((effectiveRuntime === 'php' || effectiveRuntime === 'static') && effectiveOutput) {
+    const nmDir = path.posix.join(workDir, 'node_modules');
+    const nmStat = await fs.lstat(nmDir).catch(() => null);
+    if (nmStat) {
+      await fs.rm(nmDir, { recursive: true, force: true }).catch(() => undefined);
+      log('BUILDING', 'info', 'Pruned build-only node_modules to conserve VPS disk space.');
+    }
+  }
+
   // 7. STARTING_APP + HEALTH_CHECK + SWITCHING_TRAFFIC
   let activePort: number | null = payload.assignedPort;
 
@@ -526,6 +538,7 @@ export async function executeHestiaDeploy(
     });
 
     await timeStage('SWITCHING_TRAFFIC', async () => {
+      await atomicSymlink(workDir, path.posix.join(deployBase, 'app'), { uid, gid });
       await atomicSymlink(workDir, path.posix.join(deployBase, 'current'), { uid, gid });
       await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, 'deploymgr-proxy');
       await writeNodeProxyInclude(payload.hestiaUser, payload.domain, targetPort);
@@ -588,6 +601,7 @@ export async function executeHestiaDeploy(
       const currentLink = path.posix.join(deployBase, 'current');
       await execFileSafe('chmod', ['-R', 'a+rX', serveRoot]).catch(() => undefined);
       await fs.chmod(sharedEnvFile, 0o600).catch(() => undefined);
+      await atomicSymlink(workDir, path.posix.join(deployBase, 'app'), { uid, gid });
       await atomicSymlink(serveRoot, currentLink, { uid, gid });
 
       // Protect pre-existing unmanaged public_html before first takeover
@@ -689,6 +703,7 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
       throw new Error(`Rollback health check failed: ${health.error}`);
     }
     await writeNodeProxyInclude(payload.hestiaUser, payload.domain, payload.assignedPort);
+    await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'app'), { uid, gid });
     await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'current'), { uid, gid });
     return { rolledBackTo: payload.targetReleaseId, activePort: payload.assignedPort };
   }
@@ -697,6 +712,7 @@ export async function executeHestiaRollback(payload: BrokerRollbackPayload): Pro
     ? path.posix.join(targetReleaseDir, payload.outputDirectory)
     : targetReleaseDir;
   await fs.access(serveRoot);
+  await atomicSymlink(targetReleaseDir, path.posix.join(deployBase, 'app'), { uid, gid });
   await atomicSymlink(serveRoot, path.posix.join(deployBase, 'current'), { uid, gid });
   if (payload.runtimeKind === 'php') {
     const fpm = await ensurePhpFpmOpenBasedir(payload.hestiaUser, payload.domain);
@@ -763,4 +779,90 @@ export async function restartSystemdApp(domain: string, port: number): Promise<v
   if (res.exitCode !== 0) {
     throw new Error(`Failed to restart ${unitName}: ${res.stderr}`);
   }
+}
+
+/**
+ * Executes a strictly allowlisted Laravel artisan maintenance command inside the live release root
+ * as the unprivileged HestiaCP user (never as root).
+ */
+export async function runLaravelMaintenanceAction(
+  payload: BrokerLaravelActionPayload,
+): Promise<BrokerLaravelActionResult> {
+  const domainBase = `/home/${payload.hestiaUser}/web/${payload.domain}`;
+  const deployBase = path.posix.join(domainBase, 'deploymgr');
+  const appLink = path.posix.join(deployBase, 'app');
+  const currentLink = path.posix.join(deployBase, 'current');
+
+  // Prefer the dedicated deploymgr/app symlink; fall back to resolving current/.. for older releases
+  let appDir: string;
+  try {
+    appDir = await fs.realpath(appLink);
+  } catch {
+    const resolvedCurrent = await fs.realpath(currentLink);
+    const parentCandidate = path.posix.dirname(resolvedCurrent);
+    const hasArtisanInCurrent = await fs
+      .access(path.posix.join(resolvedCurrent, 'artisan'))
+      .then(() => true)
+      .catch(() => false);
+    appDir = hasArtisanInCurrent ? resolvedCurrent : parentCandidate;
+  }
+
+  if (!isPathStrictlyInside(deployBase, appDir)) {
+    throw new Error('Resolved Laravel app root escaped domain deploymgr directory');
+  }
+
+  try {
+    await fs.access(path.posix.join(appDir, 'artisan'));
+  } catch {
+    throw new Error(`artisan file was not found in active release root (${appDir})`);
+  }
+
+  const { uid, gid } = await resolveLinuxUserIds(payload.hestiaUser);
+  const phpLookup = payload.phpVersion
+    ? `PHP_BIN="$(command -v php${payload.phpVersion} || command -v php)"`
+    : 'PHP_BIN="$(command -v php)"';
+
+  let cmdSteps: string[];
+  switch (payload.action) {
+    case 'migrate':
+      cmdSteps = [phpLookup, '"$PHP_BIN" artisan migrate --force --no-interaction'];
+      break;
+    case 'seed':
+      cmdSteps = [phpLookup, '"$PHP_BIN" artisan db:seed --force --no-interaction'];
+      break;
+    case 'storage_link':
+      cmdSteps = [phpLookup, '"$PHP_BIN" artisan storage:link --force'];
+      break;
+    case 'cache_clear':
+      cmdSteps = [
+        phpLookup,
+        '"$PHP_BIN" artisan optimize:clear',
+        '"$PHP_BIN" artisan config:cache',
+        '"$PHP_BIN" artisan route:cache || true',
+        '"$PHP_BIN" artisan view:cache || true',
+      ];
+      break;
+  }
+
+  const res = await runCappedUserBuildStep(cmdSteps.join(' && '), {
+    cwd: appDir,
+    uid,
+    gid,
+    env: {},
+    memoryLimitMb: 512,
+    timeoutMs: 120_000,
+  });
+
+  if (payload.action === 'cache_clear' && res.exitCode === 0) {
+    const fpm = await ensurePhpFpmOpenBasedir(payload.hestiaUser, payload.domain);
+    await reloadPhpFpm(payload.phpVersion, fpm.activeVersions);
+  }
+
+  const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+  return {
+    action: payload.action,
+    exitCode: res.exitCode,
+    output:
+      combined || (res.exitCode === 0 ? 'Completed cleanly with no output.' : 'Action failed.'),
+  };
 }

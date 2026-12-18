@@ -36,7 +36,7 @@ export class DeploymentsProcessor extends WorkerHost implements OnModuleInit {
     super();
     this.buildMemoryMb = Number(this.config.get<string>('DEPLOY_BUILD_MEMORY_MB') ?? 1536);
     this.buildTimeoutMs = Number(this.config.get<string>('DEPLOY_BUILD_TIMEOUT_MS') ?? 600_000);
-    this.keepReleases = Number(this.config.get<string>('DEPLOY_KEEP_RELEASES') ?? 5);
+    this.keepReleases = Number(this.config.get<string>('DEPLOY_KEEP_RELEASES') ?? 3);
   }
 
   /**

@@ -8,6 +8,7 @@ import {
   healthPathSchema,
   HESTIA_TEMPLATES,
   hestiaUserSchema,
+  LARAVEL_MAINTENANCE_ACTIONS,
   phpVersionSchema,
   portSchema,
   releaseIdSchema,
@@ -21,6 +22,7 @@ import {
   getDomainWebLogs,
   getSystemdAppLogs,
   restartSystemdApp,
+  runLaravelMaintenanceAction,
 } from './deployer';
 import {
   checkDomainDns,
@@ -104,6 +106,13 @@ const appLogsPayloadSchema = z.object({
   lines: z.number().int().min(10).max(500).optional(),
 });
 
+const laravelActionPayloadSchema = z.object({
+  domain: domainSchema,
+  hestiaUser: hestiaUserSchema,
+  phpVersion: phpVersionSchema.nullable(),
+  action: z.enum(LARAVEL_MAINTENANCE_ACTIONS),
+});
+
 export async function dispatchBrokerRequest(req: BrokerRequest): Promise<BrokerResponse> {
   try {
     switch (req.action) {
@@ -157,6 +166,11 @@ export async function dispatchBrokerRequest(req: BrokerRequest): Promise<BrokerR
           ? await getSystemdAppLogs(payload.domain, payload.port, payload.lines)
           : await getDomainWebLogs(payload.domain, payload.hestiaUser, payload.lines);
         return { id: req.id, ok: true, data: { logs: output } };
+      }
+
+      case 'run_laravel_action': {
+        const payload = laravelActionPayloadSchema.parse(req.payload);
+        return { id: req.id, ok: true, data: await runLaravelMaintenanceAction(payload) };
       }
 
       default:

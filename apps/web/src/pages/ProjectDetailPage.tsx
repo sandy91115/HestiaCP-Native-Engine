@@ -3,16 +3,19 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Database,
   GitBranch,
   Globe,
   History,
   KeyRound,
+  Link2,
   Lock,
   Play,
   RefreshCw,
   RotateCcw,
   Settings2,
   Shield,
+  Sparkles,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -88,6 +91,12 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
   const [runtimeLogs, setRuntimeLogs] = useState<string>('');
   const [newWebhookSecret, setNewWebhookSecret] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'ssh' | 'webhook' | null>(null);
+  const [runningArtisan, setRunningArtisan] = useState<string | null>(null);
+  const [artisanResult, setArtisanResult] = useState<{
+    action: string;
+    exitCode: number;
+    output: string;
+  } | null>(null);
 
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
@@ -169,7 +178,7 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const ghMatch = repoUrl.match(/github\.com[:/]([^/]+\/[^/.]+)/i);
+      const ghMatch = repoUrl.trim().match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
       await apiFetch(`/projects/${projectId}`, {
         method: 'PATCH',
         body: JSON.stringify({
@@ -300,6 +309,33 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
       setNotice('Application service restarted via systemd.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Restart failed');
+    }
+  };
+
+  const handleLaravelAction = async (
+    action: 'migrate' | 'cache_clear' | 'seed' | 'storage_link',
+  ) => {
+    setError(null);
+    setNotice(null);
+    setRunningArtisan(action);
+    try {
+      const res = await apiFetch<{ action: string; exitCode: number; output: string }>(
+        `/projects/${projectId}/laravel-action`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action }),
+        },
+      );
+      setArtisanResult(res);
+      if (res.exitCode === 0) {
+        setNotice(`Artisan "${action}" completed cleanly.`);
+      } else {
+        setError(`Artisan "${action}" exited with code ${res.exitCode}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Artisan action failed');
+    } finally {
+      setRunningArtisan(null);
     }
   };
 
@@ -581,6 +617,87 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
               </div>
             </div>
           </section>
+
+          {project.stackType === 'LARAVEL' && (
+            <section className="dm-card space-y-4 p-6 lg:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 font-display text-[17px] font-semibold text-[#F4F4F5]">
+                    <Terminal className="h-4 w-4 text-[#22D3EE]" /> Laravel Quick Actions (Zero-SSH
+                    Artisan)
+                  </h2>
+                  <p className="mt-1 text-[12px] text-[#71717A]">
+                    Runs safely as{' '}
+                    <span className="font-mono text-[#A1A1AA]">{project.hestiaUser}</span> inside{' '}
+                    <span className="font-mono text-[#A1A1AA]">
+                      /home/{project.hestiaUser}/web/{project.domain}/deploymgr/app
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={runningArtisan !== null}
+                  onClick={() => handleLaravelAction('migrate')}
+                  className="dm-btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  {runningArtisan === 'migrate' ? 'Running Migrate...' : 'Run Migrate'}
+                </button>
+                <button
+                  type="button"
+                  disabled={runningArtisan !== null}
+                  onClick={() => handleLaravelAction('cache_clear')}
+                  className="dm-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${runningArtisan === 'cache_clear' ? 'animate-spin' : ''}`}
+                  />
+                  {runningArtisan === 'cache_clear' ? 'Clearing Cache...' : 'Clear & Rebuild Cache'}
+                </button>
+                <button
+                  type="button"
+                  disabled={runningArtisan !== null}
+                  onClick={() => handleLaravelAction('seed')}
+                  className="dm-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#FBBF24]" />
+                  {runningArtisan === 'seed' ? 'Seeding DB...' : 'Run Seeder'}
+                </button>
+                <button
+                  type="button"
+                  disabled={runningArtisan !== null}
+                  onClick={() => handleLaravelAction('storage_link')}
+                  className="dm-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-[12.5px]"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[#22D3EE]" />
+                  {runningArtisan === 'storage_link' ? 'Linking...' : 'Storage Link'}
+                </button>
+              </div>
+
+              {artisanResult && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="font-mono text-[#A1A1AA]">Action: {artisanResult.action}</span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                        artisanResult.exitCode === 0
+                          ? 'bg-[#DCFCE7] text-[#15803D]'
+                          : 'bg-[#FEE2E2] text-[#B91C1C]'
+                      }`}
+                    >
+                      exit {artisanResult.exitCode}
+                    </span>
+                  </div>
+                  <pre className="max-h-60 overflow-auto rounded-xl border border-[#26262B] bg-[#141416] p-3.5 font-mono text-[12px] text-[#E4E4E7]">
+                    {artisanResult.output}
+                  </pre>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 

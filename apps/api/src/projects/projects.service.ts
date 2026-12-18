@@ -7,7 +7,13 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
-import type { GitAuthMode, HestiaTemplate, RuntimeKind, StackType } from '@deploymgr/shared';
+import type {
+  GitAuthMode,
+  HestiaTemplate,
+  LaravelMaintenanceAction,
+  RuntimeKind,
+  StackType,
+} from '@deploymgr/shared';
 import { BrokerClientService } from '../broker/broker-client.service';
 import { AuditService } from '../common/audit.service';
 import { CryptoService } from '../common/crypto.service';
@@ -752,5 +758,33 @@ export class ProjectsService {
       150,
       project.hestiaUser,
     );
+  }
+
+  async runLaravelAction(
+    actor: AuthenticatedUser,
+    projectId: string,
+    action: LaravelMaintenanceAction,
+  ) {
+    const project = await this.assertAccess(actor, projectId, { requireDeploy: true });
+    if (project.stackType !== 'LARAVEL') {
+      throw new BadRequestException(
+        'Artisan maintenance actions are only available for Laravel projects',
+      );
+    }
+    const result = await this.broker.runLaravelAction({
+      domain: project.domain,
+      hestiaUser: project.hestiaUser,
+      phpVersion: project.phpVersion,
+      action,
+    });
+    await this.audit.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      action: `project.laravel_${action}`,
+      resourceType: 'project',
+      resourceId: projectId,
+      metadata: { domain: project.domain, action, exitCode: result.exitCode },
+    });
+    return result;
   }
 }

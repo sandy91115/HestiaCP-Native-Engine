@@ -7,6 +7,8 @@ import type {
   BrokerAction,
   BrokerDeployResult,
   BrokerExecuteDeployPayload,
+  BrokerLaravelActionPayload,
+  BrokerLaravelActionResult,
   BrokerProvisionDomainPayload,
   BrokerRequest,
   BrokerResponse,
@@ -185,6 +187,10 @@ export class BrokerClientService {
 
   getAppLogs(domain: string, port: number | null, lines = 150, hestiaUser?: string) {
     return this.call<{ logs: string }>('get_app_logs', { domain, port, lines, hestiaUser });
+  }
+
+  runLaravelAction(payload: BrokerLaravelActionPayload) {
+    return this.call<BrokerLaravelActionResult>('run_laravel_action', payload);
   }
 
   private async handleMock<TRes>(
@@ -376,6 +382,15 @@ export class BrokerClientService {
         return {
           logs: `[mock journald] Service ${String(payload['domain'])} listening cleanly on 127.0.0.1:${String(payload['port'])}\n[mock journald] GET /health 200 1.4ms`,
         } as TRes;
+
+      case 'run_laravel_action': {
+        const action = String(payload['action'] ?? 'migrate');
+        return {
+          action,
+          exitCode: 0,
+          output: `[mock artisan] Executed Laravel action "${action}" on ${String(payload['domain'])} successfully.`,
+        } as TRes;
+      }
 
       default:
         throw new Error(`Unsupported mock action: ${String(action)}`);

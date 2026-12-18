@@ -119,6 +119,28 @@ export interface BrokerToggleSslPayload {
   domain: string;
 }
 
+export const LARAVEL_MAINTENANCE_ACTIONS = [
+  'migrate',
+  'cache_clear',
+  'seed',
+  'storage_link',
+] as const;
+
+export type LaravelMaintenanceAction = (typeof LARAVEL_MAINTENANCE_ACTIONS)[number];
+
+export interface BrokerLaravelActionPayload {
+  domain: string;
+  hestiaUser: string;
+  phpVersion: string | null;
+  action: LaravelMaintenanceAction;
+}
+
+export interface BrokerLaravelActionResult {
+  action: LaravelMaintenanceAction;
+  exitCode: number;
+  output: string;
+}
+
 export type BrokerAction =
   | 'ping'
   | 'get_telemetry'
@@ -130,7 +152,8 @@ export type BrokerAction =
   | 'execute_deploy'
   | 'rollback_release'
   | 'restart_app'
-  | 'get_app_logs';
+  | 'get_app_logs'
+  | 'run_laravel_action';
 
 export interface BrokerRequest<T = unknown> {
   id: string;

@@ -8,6 +8,7 @@ import {
   gitRepoUrlSchema,
   healthPathSchema,
   hestiaUserSchema,
+  LARAVEL_MAINTENANCE_ACTIONS,
   phpVersionSchema,
   rootDirectorySchema,
   STACK_TYPES,
@@ -81,6 +82,10 @@ const membersSchema = z.object({
       canEditEnv: z.boolean().default(false),
     }),
   ),
+});
+
+const laravelActionSchema = z.object({
+  action: z.enum(LARAVEL_MAINTENANCE_ACTIONS),
 });
 
 @Controller()
@@ -193,5 +198,15 @@ export class ProjectsController {
   @Get('projects/:id/runtime-logs')
   runtimeLogs(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.projects.getProjectRuntimeLogs(user, id);
+  }
+
+  @Post('projects/:id/laravel-action')
+  runLaravelAction(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = laravelActionSchema.parse(body);
+    return this.projects.runLaravelAction(user, id, parsed.action);
   }
 }
