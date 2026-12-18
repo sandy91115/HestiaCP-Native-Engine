@@ -284,8 +284,18 @@ export async function executeHestiaDeploy(
     throw new Error('Monorepo rootDirectory escaped release directory');
   }
 
-  // 3. DETECTING
+  // 3. DETECTING (and zero-config auto-adoption for newly imported STATIC_HTML defaults)
   let detectedStack = payload.stackType;
+  let effectiveStack = payload.stackType;
+  let effectiveRuntime = payload.runtimeKind;
+  let effectiveTemplate = payload.hestiaTemplate;
+  let effectiveInstall = payload.installCommand;
+  let effectiveBuild = payload.buildCommand;
+  let effectiveStart = payload.startCommand;
+  let effectiveOutput = payload.outputDirectory;
+  let effectiveSharedPaths = [...payload.sharedPaths];
+  let adoptedPlan: BrokerDeployResult['adoptedPlan'];
+
   await timeStage('DETECTING', async () => {
     const files = await fs.readdir(workDir);
     const readJson = async <T>(name: string): Promise<T | null> => {
@@ -308,6 +318,39 @@ export async function executeHestiaDeploy(
     });
     detectedStack = detected.stackType;
     log('DETECTING', 'info', `Detected stack: ${detected.stackType} (${detected.notes.join(' ')})`);
+
+    const isUnconfiguredDefault =
+      payload.stackType === 'STATIC_HTML' &&
+      !payload.installCommand &&
+      !payload.buildCommand &&
+      !payload.startCommand &&
+      !payload.outputDirectory;
+
+    if (isUnconfiguredDefault && detected.stackType !== 'STATIC_HTML') {
+      effectiveStack = detected.stackType;
+      effectiveRuntime = detected.runtimeKind;
+      effectiveTemplate = detected.hestiaTemplate;
+      effectiveInstall = detected.installCommand;
+      effectiveBuild = detected.buildCommand;
+      effectiveStart = detected.startCommand;
+      effectiveOutput = detected.outputDirectory;
+      effectiveSharedPaths = [...detected.sharedPaths];
+      adoptedPlan = {
+        stackType: effectiveStack,
+        runtimeKind: effectiveRuntime,
+        hestiaTemplate: effectiveTemplate,
+        installCommand: effectiveInstall,
+        buildCommand: effectiveBuild,
+        startCommand: effectiveStart,
+        outputDirectory: effectiveOutput,
+        sharedPaths: effectiveSharedPaths,
+      };
+      log(
+        'DETECTING',
+        'info',
+        `Auto-adopted ${effectiveStack} pipeline (output: ${effectiveOutput ?? '/'}, template: ${effectiveTemplate})`,
+      );
+    }
   });
 
   // 4. PREPARING_RELEASE (Env & Shared Symlinks)
@@ -316,16 +359,23 @@ export async function executeHestiaDeploy(
     const envContent = serializeEnvFile(payload.envVars);
     await fs.writeFile(sharedEnvFile, envContent, { mode: 0o600 });
     await fs.chown(sharedEnvFile, uid, gid);
-    if (Object.keys(payload.envVars).length > 0 || payload.runtimeKind !== 'static') {
+    if (Object.keys(payload.envVars).length > 0 || effectiveRuntime !== 'static') {
       await atomicSymlink(sharedEnvFile, path.posix.join(workDir, '.env'), { uid, gid });
     }
 
-    for (const relShared of payload.sharedPaths) {
+    if (effectiveStack === 'LARAVEL') {
+      const bootstrapCache = path.posix.join(workDir, 'bootstrap', 'cache');
+      await fs.mkdir(bootstrapCache, { recursive: true });
+      await execFileSafe('chown', ['-R', `${uid}:${gid}`, bootstrapCache]);
+      await execFileSafe('chmod', ['-R', '775', bootstrapCache]);
+    }
+
+    for (const relShared of effectiveSharedPaths) {
       if (relShared.includes('..') || path.posix.isAbsolute(relShared)) continue;
       const sharedTarget = path.posix.join(sharedDir, relShared);
       const releaseTarget = path.posix.join(workDir, relShared);
       await fs.mkdir(sharedTarget, { recursive: true });
-      if (relShared === 'storage' && payload.stackType === 'LARAVEL') {
+      if (relShared === 'storage' && effectiveStack === 'LARAVEL') {
         for (const sub of [
           'app/public',
           'framework/cache/data',
@@ -337,18 +387,20 @@ export async function executeHestiaDeploy(
         }
       }
       await execFileSafe('chown', ['-R', `${uid}:${gid}`, sharedTarget]);
+      await execFileSafe('chmod', ['-R', '775', sharedTarget]);
       await fs.rm(releaseTarget, { recursive: true, force: true });
       await fs.mkdir(path.posix.dirname(releaseTarget), { recursive: true });
       await fs.symlink(sharedTarget, releaseTarget);
+      await execFileSafe('chown', ['-h', `${uid}:${gid}`, releaseTarget]).catch(() => undefined);
     }
     log('PREPARING_RELEASE', 'info', 'Injected encrypted .env and linked persistent shared paths.');
   });
 
   // 5. INSTALLING
-  if (payload.installCommand) {
+  if (effectiveInstall) {
     await timeStage('INSTALLING', async () => {
-      log('INSTALLING', 'info', `Running install: ${payload.installCommand}`);
-      const res = await runCappedUserBuildStep(payload.installCommand!, {
+      log('INSTALLING', 'info', `Running install: ${effectiveInstall}`);
+      const res = await runCappedUserBuildStep(effectiveInstall!, {
         cwd: workDir,
         uid,
         gid,
@@ -358,16 +410,19 @@ export async function executeHestiaDeploy(
         onLog: (level, line) => log('INSTALLING', level, line),
       });
       if (res.exitCode !== 0) {
-        throw new Error(`Install command failed with exit code ${res.exitCode}`);
+        const detail = (res.stderr || res.stdout).trim().slice(-1500);
+        throw new Error(
+          `Install command failed (exit ${res.exitCode})${detail ? `:\n${detail}` : ''}`,
+        );
       }
     });
   }
 
   // 6. BUILDING
-  if (payload.buildCommand) {
+  if (effectiveBuild) {
     await timeStage('BUILDING', async () => {
-      log('BUILDING', 'info', `Running build: ${payload.buildCommand}`);
-      const res = await runCappedUserBuildStep(payload.buildCommand!, {
+      log('BUILDING', 'info', `Running build: ${effectiveBuild}`);
+      const res = await runCappedUserBuildStep(effectiveBuild!, {
         cwd: workDir,
         uid,
         gid,
@@ -377,23 +432,30 @@ export async function executeHestiaDeploy(
         onLog: (level, line) => log('BUILDING', level, line),
       });
       if (res.exitCode !== 0) {
-        throw new Error(`Build command failed with exit code ${res.exitCode}`);
+        const detail = (res.stderr || res.stdout).trim().slice(-1500);
+        throw new Error(
+          `Build command failed (exit ${res.exitCode})${detail ? `:\n${detail}` : ''}`,
+        );
       }
     });
   }
 
   // Laravel-specific post-build optimization
-  if (payload.stackType === 'LARAVEL') {
-    const phpBin = payload.phpVersion ? `php${payload.phpVersion}` : 'php';
+  if (effectiveStack === 'LARAVEL') {
+    const phpLookup = payload.phpVersion
+      ? `PHP_BIN="$(command -v php${payload.phpVersion} || command -v php)"`
+      : 'PHP_BIN="$(command -v php)"';
     await timeStage('PREPARING_RELEASE', async () => {
       const artisanSteps = [
-        `${phpBin} artisan storage:link --force || true`,
-        `${phpBin} artisan config:cache`,
-        `${phpBin} artisan route:cache || true`,
-        `${phpBin} artisan view:cache || true`,
+        phpLookup,
+        '"$PHP_BIN" artisan package:discover --ansi || true',
+        '"$PHP_BIN" artisan storage:link --force || true',
+        '"$PHP_BIN" artisan config:cache',
+        '"$PHP_BIN" artisan route:cache || true',
+        '"$PHP_BIN" artisan view:cache || true',
       ];
       if (payload.runLaravelMigrations) {
-        artisanSteps.push(`${phpBin} artisan migrate --force`);
+        artisanSteps.push('"$PHP_BIN" artisan migrate --force');
       }
       const res = await runCappedUserBuildStep(artisanSteps.join(' && '), {
         cwd: workDir,
@@ -405,7 +467,10 @@ export async function executeHestiaDeploy(
         onLog: (level, line) => log('PREPARING_RELEASE', level, line),
       });
       if (res.exitCode !== 0) {
-        throw new Error(`Laravel optimization failed (exit ${res.exitCode})`);
+        const detail = (res.stderr || res.stdout).trim().slice(-1500);
+        throw new Error(
+          `Laravel optimization failed (exit ${res.exitCode})${detail ? `:\n${detail}` : ''}`,
+        );
       }
     });
   }
@@ -413,9 +478,9 @@ export async function executeHestiaDeploy(
   // 7. STARTING_APP + HEALTH_CHECK + SWITCHING_TRAFFIC
   let activePort: number | null = payload.assignedPort;
 
-  if (payload.runtimeKind === 'node') {
+  if (effectiveRuntime === 'node') {
     const targetPort = payload.standbyPort ?? payload.assignedPort;
-    if (!targetPort || !payload.startCommand) {
+    if (!targetPort || !effectiveStart) {
       throw new Error('Node/NestJS/Next SSR runtime requires an assigned port and startCommand');
     }
 
@@ -425,7 +490,7 @@ export async function executeHestiaDeploy(
         domain: payload.domain,
         hestiaUser: payload.hestiaUser,
         workDir,
-        startCommand: payload.startCommand!,
+        startCommand: effectiveStart!,
         port: targetPort,
         envFilePath: sharedEnvFile,
       });
@@ -476,9 +541,7 @@ export async function executeHestiaDeploy(
   } else {
     // Static / SPA / PHP / Laravel zero-downtime atomic symlink switch
     await timeStage('SWITCHING_TRAFFIC', async () => {
-      const serveRoot = payload.outputDirectory
-        ? path.posix.join(workDir, payload.outputDirectory)
-        : workDir;
+      const serveRoot = effectiveOutput ? path.posix.join(workDir, effectiveOutput) : workDir;
 
       if (!isPathStrictlyInside(workDir, serveRoot)) {
         throw new Error('outputDirectory escaped release working directory');
@@ -505,8 +568,8 @@ export async function executeHestiaDeploy(
         await execFileSafe('chown', ['-h', `${uid}:${gid}`, publicHtml]).catch(() => undefined);
       }
 
-      await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, payload.hestiaTemplate);
-      if (payload.runtimeKind === 'php') {
+      await applyHestiaWebTemplate(payload.hestiaUser, payload.domain, effectiveTemplate);
+      if (effectiveRuntime === 'php') {
         await reloadPhpFpm(payload.phpVersion);
         log('SWITCHING_TRAFFIC', 'info', 'Reloaded PHP-FPM to flush OPcache cleanly.');
       }
@@ -542,6 +605,7 @@ export async function executeHestiaDeploy(
     releasePath: releaseDir,
     activePort,
     detectedStack,
+    adoptedPlan,
     stageTimingsMs,
     logs,
   };

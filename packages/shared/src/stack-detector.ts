@@ -43,9 +43,15 @@ function detectJsPackageManager(fileSet: Set<string>): 'pnpm' | 'yarn' | 'npm' {
 }
 
 function installCmdForJs(pm: 'pnpm' | 'yarn' | 'npm', hasLockfile: boolean): string {
-  if (pm === 'pnpm') return hasLockfile ? 'pnpm install --frozen-lockfile' : 'pnpm install';
-  if (pm === 'yarn') return hasLockfile ? 'yarn install --frozen-lockfile' : 'yarn install';
-  return hasLockfile ? 'npm ci --no-audit --no-fund' : 'npm install --no-audit --no-fund';
+  if (pm === 'pnpm') {
+    return hasLockfile ? 'pnpm install --frozen-lockfile || pnpm install' : 'pnpm install';
+  }
+  if (pm === 'yarn') {
+    return hasLockfile ? 'yarn install --frozen-lockfile || yarn install' : 'yarn install';
+  }
+  return hasLockfile
+    ? 'npm ci --no-audit --no-fund || npm install --no-audit --no-fund'
+    : 'npm install --no-audit --no-fund';
 }
 
 function runCmdForJs(pm: 'pnpm' | 'yarn' | 'npm', script: string): string {

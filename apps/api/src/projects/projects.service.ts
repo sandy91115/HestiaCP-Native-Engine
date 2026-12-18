@@ -529,6 +529,14 @@ export class ProjectsService {
       data.stackType = input.stackType;
       data.runtimeKind = preset.runtimeKind;
       data.hestiaTemplate = preset.hestiaTemplate;
+      if (!input.installCommand) data.installCommand = preset.installCommand;
+      if (!input.buildCommand) data.buildCommand = preset.buildCommand;
+      if (!input.startCommand) data.startCommand = preset.startCommand;
+      if (!input.outputDirectory) data.outputDirectory = preset.outputDirectory;
+      if (!input.sharedPaths || input.sharedPaths.length === 0) {
+        data.sharedPaths = preset.sharedPaths;
+      }
+      if (!input.healthCheckPath) data.healthCheckPath = preset.healthCheckPath;
       if (preset.runtimeKind === 'node' && !existing.assignedPort) {
         data.assignedPort = await this.allocatePort(existing.serverId);
       }

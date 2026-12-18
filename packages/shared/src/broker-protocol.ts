@@ -80,6 +80,16 @@ export interface BrokerDeployResult {
   releasePath: string;
   activePort: number | null;
   detectedStack?: StackType;
+  adoptedPlan?: {
+    stackType: StackType;
+    runtimeKind: RuntimeKind;
+    hestiaTemplate: HestiaTemplate;
+    installCommand: string | null;
+    buildCommand: string | null;
+    startCommand: string | null;
+    outputDirectory: string | null;
+    sharedPaths: string[];
+  };
   stageTimingsMs: Record<string, number>;
   logs: Array<{ stage: string; level: 'info' | 'warn' | 'error'; message: string; ts: string }>;
 }

@@ -159,7 +159,11 @@ export class DeploymentsProcessor extends WorkerHost {
 
       // Full Zero-Downtime Deployment Execution
       const envVars = await this.projects.getDecryptedEnvMap(project.id);
-      secretsToRedact = Object.values(envVars).filter((v) => v.length >= 6);
+      const secretKeyPattern =
+        /(SECRET|KEY|PASS|PASSWORD|TOKEN|AUTH|PRIVATE|CREDENTIAL|DATABASE_URL|REDIS_URL|DSN)/i;
+      secretsToRedact = Object.entries(envVars)
+        .filter(([k, v]) => secretKeyPattern.test(k) && v.length >= 6)
+        .map(([, v]) => v);
 
       let httpAuthToken: string | undefined;
       let sshPrivateKey: string | undefined;
@@ -174,9 +178,15 @@ export class DeploymentsProcessor extends WorkerHost {
         sshPrivateKey = this.crypto.decrypt(project.sshPrivateKeyEnc);
       }
 
-      // Blue-Green standby port allocation for Node/NestJS/Next SSR apps
+      // Blue-Green standby port allocation for Node apps (and unconfigured defaults that may auto-detect as Node)
       let standbyPort: number | null = null;
-      if (project.runtimeKind === 'node') {
+      const mayAutoAdoptNode =
+        project.stackType === 'STATIC_HTML' &&
+        !project.installCommand &&
+        !project.buildCommand &&
+        !project.startCommand &&
+        !project.outputDirectory;
+      if (project.runtimeKind === 'node' || mayAutoAdoptNode) {
         standbyPort = await this.projects.allocatePort(project.serverId, project.assignedPort);
       }
 
@@ -244,6 +254,18 @@ export class DeploymentsProcessor extends WorkerHost {
             status: 'ACTIVE',
             activeReleaseId: deployment.releaseId,
             assignedPort: result.activePort ?? project.assignedPort,
+            ...(result.adoptedPlan
+              ? {
+                  stackType: result.adoptedPlan.stackType,
+                  runtimeKind: result.adoptedPlan.runtimeKind,
+                  hestiaTemplate: result.adoptedPlan.hestiaTemplate,
+                  installCommand: result.adoptedPlan.installCommand,
+                  buildCommand: result.adoptedPlan.buildCommand,
+                  startCommand: result.adoptedPlan.startCommand,
+                  outputDirectory: result.adoptedPlan.outputDirectory,
+                  sharedPaths: result.adoptedPlan.sharedPaths,
+                }
+              : {}),
             lastDeployedAt: finishedAt,
             lastError: null,
           },
