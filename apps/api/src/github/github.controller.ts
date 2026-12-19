@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
+import { SkipThrottle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { CryptoService } from '../common/crypto.service';
 import { AuthenticatedUser, CurrentUser, Public, Roles } from '../common/decorators';
@@ -81,6 +82,7 @@ export class GitHubController {
    * Uses the composite index (githubRepoFullName, branch, autoDeploy) for instant <1ms matching.
    */
   @Public()
+  @SkipThrottle()
   @Post('webhooks/github')
   async handleGlobalWebhook(
     @Req() req: RawBodyRequest<Request>,
@@ -133,6 +135,7 @@ export class GitHubController {
    * Per-project Webhook receiver (for SSH Deploy Key / standalone Git repositories).
    */
   @Public()
+  @SkipThrottle()
   @Post('webhooks/project/:projectId')
   async handleProjectWebhook(
     @Param('projectId') projectId: string,

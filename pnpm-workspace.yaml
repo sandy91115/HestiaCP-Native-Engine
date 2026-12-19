@@ -7,3 +7,6 @@ onlyBuiltDependencies:
   - '@prisma/engines'
   - esbuild
   - prisma
+
+overrides:
+  semver: '>=7.8.6'

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import {
   CanActivate,
   ExecutionContext,
@@ -49,11 +50,16 @@ export class SessionAuthGuard implements CanActivate {
       throw new UnauthorizedException('Session expired or invalid');
     }
 
-    // Enforce CSRF double-submit header on all state-changing HTTP methods
+    // Enforce CSRF double-submit header with constant-time comparison on all state-changing methods
     const method = req.method.toUpperCase();
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const csrfHeader = req.headers['x-csrf-token'];
-      if (typeof csrfHeader !== 'string' || csrfHeader !== session.csrfToken) {
+      if (typeof csrfHeader !== 'string') {
+        throw new ForbiddenException('Invalid or missing CSRF token');
+      }
+      const provided = Buffer.from(csrfHeader, 'utf8');
+      const expected = Buffer.from(session.csrfToken, 'utf8');
+      if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
         throw new ForbiddenException('Invalid or missing CSRF token');
       }
     }

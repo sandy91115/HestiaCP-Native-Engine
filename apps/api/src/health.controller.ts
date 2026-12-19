@@ -1,4 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { BrokerClientService } from './broker/broker-client.service';
 import { Public } from './common/decorators';
 import { PrismaService } from './common/prisma.service';
@@ -13,6 +14,7 @@ export class HealthController {
   ) {}
 
   @Public()
+  @SkipThrottle()
   @Get()
   async check() {
     const [dbOk, redisOk, brokerOk] = await Promise.all([
