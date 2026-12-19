@@ -9,6 +9,7 @@ import { CommonModule } from './common/common.module';
 import { DeploymentsModule } from './deployments/deployments.module';
 import { GitHubModule } from './github/github.module';
 import { HealthController } from './health.controller';
+import { McpModule } from './mcp/mcp.module';
 import { ProjectsModule } from './projects/projects.module';
 import { ServersModule } from './servers/servers.module';
 
@@ -41,6 +42,7 @@ import { ServersModule } from './servers/servers.module';
     ProjectsModule,
     GitHubModule,
     DeploymentsModule,
+    McpModule,
   ],
   controllers: [HealthController],
   providers: [

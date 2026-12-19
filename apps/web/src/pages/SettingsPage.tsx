@@ -8,6 +8,7 @@ import {
   EyeOff,
   GitBranch,
   Pencil,
+  Plug,
   Search,
   Server,
   ShieldCheck,
@@ -16,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { StatusBadge } from '../components/Badges';
+import { McpTokensPanel } from '../components/McpTokensPanel';
 import { apiFetch, formatRelativeTime, type SessionUser } from '../lib/api';
 
 type UserRole = 'ADMIN' | 'OPERATOR' | 'DEVELOPER' | 'VIEWER';
@@ -78,7 +80,7 @@ interface HealthInfo {
   checks: { postgres: string; redis: string; broker: string };
 }
 
-type SettingsTab = 'health' | 'github' | 'team' | 'audit';
+type SettingsTab = 'health' | 'github' | 'mcp' | 'team' | 'audit';
 
 function getInitials(name: string): string {
   return name
@@ -328,6 +330,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ user, onGitHubChange
   }> = [
     { id: 'health', label: 'System Health', icon: Activity },
     { id: 'github', label: 'GitHub App', icon: GitBranch },
+    { id: 'mcp', label: 'MCP & API Tokens', icon: Plug },
     { id: 'team', label: `Team & RBAC (${team.length})`, icon: Users, adminOnly: true },
     { id: 'audit', label: 'Audit Trail', icon: ShieldCheck, adminOnly: true },
   ];
@@ -604,6 +607,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ user, onGitHubChange
           </section>
         </div>
       )}
+
+      {/* TAB: MCP & API Tokens */}
+      {activeTab === 'mcp' && <McpTokensPanel user={user} />}
 
       {/* TAB 3: Team & RBAC */}
       {activeTab === 'team' && isAdmin && (
