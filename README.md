@@ -3,6 +3,7 @@
 **DeployManager** is a fast, privilege-separated, zero-downtime deployment and hosting control plane purpose-built for **HestiaCP Ubuntu/Debian VPS** servers. It enables engineering teams to connect domains to Git repositories across heterogeneous stacks (**HTML/CSS/JS, React/Vite, Next.js Static & SSR, Node.js, NestJS/TypeScript, PHP, and Laravel**), trigger automated webhook deployments, monitor real-time streaming build logs, and perform instant 1-click rollbacks without manual SSH access.
 
 ---
+<img width="1920" height="890" alt="image" src="https://github.com/user-attachments/assets/2372dcbc-a411-499e-9a7a-720ed4c1f1a0" />
 
 ## Key Features
 
