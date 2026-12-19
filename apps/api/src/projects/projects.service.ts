@@ -704,10 +704,11 @@ export class ProjectsService {
     members: Array<{ userId: string; canDeploy: boolean; canEditEnv: boolean }>,
   ) {
     await this.assertAccess(actor, projectId, { requireWrite: true });
+    const deduped = Array.from(new Map(members.map((m) => [m.userId, m])).values());
 
     await this.prisma.$transaction([
       this.prisma.projectMember.deleteMany({ where: { projectId } }),
-      ...members.map((m) =>
+      ...deduped.map((m) =>
         this.prisma.projectMember.create({
           data: {
             projectId,
@@ -725,7 +726,7 @@ export class ProjectsService {
       action: 'project.members_updated',
       resourceType: 'project',
       resourceId: projectId,
-      metadata: { memberCount: members.length },
+      metadata: { memberCount: deduped.length },
     });
 
     return this.prisma.projectMember.findMany({

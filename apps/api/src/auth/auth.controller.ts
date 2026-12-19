@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -32,6 +32,16 @@ const updateTeamSchema = z.object({
   role: z.enum(USER_ROLES).optional(),
   isActive: z.boolean().optional(),
   password: z.string().min(8).max(128).optional(),
+});
+
+const memberAccessSchema = z.object({
+  memberships: z.array(
+    z.object({
+      projectId: z.string().min(1),
+      canDeploy: z.boolean().default(true),
+      canEditEnv: z.boolean().default(false),
+    }),
+  ),
 });
 
 @Controller()
@@ -147,6 +157,12 @@ export class AuthController {
     return { ok: true };
   }
 
+  @Roles('ADMIN', 'OPERATOR')
+  @Get('team/directory')
+  listTeamDirectory() {
+    return this.auth.listTeamDirectory();
+  }
+
   @Roles('ADMIN')
   @Get('team')
   listTeam() {
@@ -169,6 +185,23 @@ export class AuthController {
   ) {
     const parsed = updateTeamSchema.parse(body);
     return this.auth.updateTeamMember(actor, id, parsed);
+  }
+
+  @Roles('ADMIN')
+  @Get('team/:id/access')
+  getMemberAccess(@Param('id') id: string) {
+    return this.auth.getTeamMemberAccess(id);
+  }
+
+  @Roles('ADMIN')
+  @Put('team/:id/access')
+  setMemberAccess(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = memberAccessSchema.parse(body);
+    return this.auth.setTeamMemberAccess(actor, id, parsed.memberships);
   }
 
   @Roles('ADMIN', 'OPERATOR')

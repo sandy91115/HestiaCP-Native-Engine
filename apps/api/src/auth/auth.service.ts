@@ -218,8 +218,21 @@ export class AuthService {
     return created;
   }
 
+  async listTeamDirectory() {
+    return this.prisma.user.findMany({
+      orderBy: [{ role: 'asc' }, { name: 'asc' }],
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+      },
+    });
+  }
+
   async updateTeamMember(
-    actor: { id: string; email: string },
+    actor: { id: string; email: string; sessionId?: string },
     userId: string,
     input: { role?: UserRole; isActive?: boolean; password?: string; name?: string },
   ) {
@@ -228,6 +241,9 @@ export class AuthService {
 
     if (userId === actor.id && input.isActive === false) {
       throw new BadRequestException('You cannot deactivate your own account');
+    }
+    if (userId === actor.id && input.role && input.role !== 'ADMIN') {
+      throw new BadRequestException('You cannot downgrade your own admin role');
     }
 
     const data: Record<string, unknown> = {};
@@ -244,11 +260,27 @@ export class AuthService {
     const updated = await this.prisma.user.update({
       where: { id: userId },
       data,
-      select: { id: true, email: true, name: true, role: true, isActive: true },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+        lastLoginAt: true,
+        createdAt: true,
+        _count: { select: { projectMembers: true } },
+      },
     });
 
     if (input.isActive === false) {
       await this.prisma.session.deleteMany({ where: { userId } });
+    } else if (input.password) {
+      await this.prisma.session.deleteMany({
+        where:
+          userId === actor.id && actor.sessionId
+            ? { userId, id: { not: actor.sessionId } }
+            : { userId },
+      });
     }
 
     await this.audit.log({
@@ -257,9 +289,84 @@ export class AuthService {
       action: 'team.user_updated',
       resourceType: 'user',
       resourceId: userId,
-      metadata: { role: updated.role, isActive: updated.isActive },
+      metadata: {
+        role: updated.role,
+        isActive: updated.isActive,
+        passwordReset: Boolean(input.password),
+      },
     });
 
     return updated;
+  }
+
+  async getTeamMemberAccess(userId: string) {
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, email: true, role: true },
+    });
+    if (!existing) throw new NotFoundException('User not found');
+
+    const memberships = await this.prisma.projectMember.findMany({
+      where: { userId },
+      select: {
+        projectId: true,
+        canDeploy: true,
+        canEditEnv: true,
+      },
+    });
+
+    return { user: existing, memberships };
+  }
+
+  async setTeamMemberAccess(
+    actor: { id: string; email: string },
+    userId: string,
+    memberships: Array<{ projectId: string; canDeploy: boolean; canEditEnv: boolean }>,
+  ) {
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true },
+    });
+    if (!existing) throw new NotFoundException('User not found');
+
+    const deduped = Array.from(new Map(memberships.map((m) => [m.projectId, m])).values());
+
+    if (deduped.length > 0) {
+      const validProjects = await this.prisma.project.findMany({
+        where: { id: { in: deduped.map((m) => m.projectId) } },
+        select: { id: true },
+      });
+      const validIds = new Set(validProjects.map((p) => p.id));
+      for (const m of deduped) {
+        if (!validIds.has(m.projectId)) {
+          throw new BadRequestException(`Project "${m.projectId}" does not exist`);
+        }
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.projectMember.deleteMany({ where: { userId } }),
+      ...deduped.map((m) =>
+        this.prisma.projectMember.create({
+          data: {
+            userId,
+            projectId: m.projectId,
+            canDeploy: m.canDeploy,
+            canEditEnv: m.canEditEnv,
+          },
+        }),
+      ),
+    ]);
+
+    await this.audit.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      action: 'team.permissions_updated',
+      resourceType: 'user',
+      resourceId: userId,
+      metadata: { email: existing.email, projectCount: deduped.length },
+    });
+
+    return { userId, memberships: deduped };
   }
 }

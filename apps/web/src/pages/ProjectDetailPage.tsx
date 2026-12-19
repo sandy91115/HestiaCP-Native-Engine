@@ -18,6 +18,7 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { StackBadge, StatusBadge } from '../components/Badges';
 import { LiveLogModal } from '../components/LiveLogModal';
@@ -60,7 +61,21 @@ interface ProjectDetail {
   lastDeployedAt: string | null;
   lastError: string | null;
   envVariables: Array<{ id: string; key: string; isSecret: boolean; updatedAt: string }>;
+  members?: Array<{
+    userId: string;
+    canDeploy: boolean;
+    canEditEnv: boolean;
+    user: { id: string; name: string; email: string; role: string };
+  }>;
   deployments: DeploymentRow[];
+}
+
+interface DirectoryUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'ADMIN' | 'OPERATOR' | 'DEVELOPER' | 'VIEWER';
+  isActive: boolean;
 }
 
 interface ProjectDetailPageProps {
@@ -70,7 +85,7 @@ interface ProjectDetailPageProps {
   onBack: () => void;
 }
 
-type DetailTab = 'overview' | 'config' | 'env' | 'releases' | 'runtime';
+type DetailTab = 'overview' | 'config' | 'env' | 'releases' | 'runtime' | 'access';
 
 export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
   projectId,
@@ -97,6 +112,11 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
     exitCode: number;
     output: string;
   } | null>(null);
+  const [directory, setDirectory] = useState<DirectoryUser[]>([]);
+  const [accessMap, setAccessMap] = useState<
+    Record<string, { canDeploy: boolean; canEditEnv: boolean }>
+  >({});
+  const [savingAccess, setSavingAccess] = useState(false);
 
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
@@ -127,6 +147,11 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
       setHealthCheckPath(p.healthCheckPath);
       setAutoDeploy(p.autoDeploy);
       setRunLaravelMigrations(p.runLaravelMigrations);
+      const nextAccess: Record<string, { canDeploy: boolean; canEditEnv: boolean }> = {};
+      for (const m of p.members ?? []) {
+        nextAccess[m.userId] = { canDeploy: m.canDeploy, canEditEnv: m.canEditEnv };
+      }
+      setAccessMap(nextAccess);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load project');
     }
@@ -312,6 +337,43 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
     }
   };
 
+  const handleLoadAccess = async () => {
+    if (!canWrite) return;
+    try {
+      const list = await apiFetch<DirectoryUser[]>('/team/directory');
+      setDirectory(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load team directory');
+    }
+  };
+
+  const handleSaveAccess = async () => {
+    setError(null);
+    setNotice(null);
+    setSavingAccess(true);
+    try {
+      const members = Object.entries(accessMap).map(([userId, perm]) => {
+        const u = directory.find((d) => d.id === userId);
+        const isViewer = u?.role === 'VIEWER';
+        return {
+          userId,
+          canDeploy: isViewer ? false : perm.canDeploy,
+          canEditEnv: isViewer ? false : perm.canEditEnv,
+        };
+      });
+      await apiFetch(`/projects/${projectId}/members`, {
+        method: 'PUT',
+        body: JSON.stringify({ members }),
+      });
+      setNotice(`Saved access permissions for ${project?.domain ?? 'domain'}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save permissions');
+    } finally {
+      setSavingAccess(false);
+    }
+  };
+
   const handleLaravelAction = async (
     action: 'migrate' | 'cache_clear' | 'seed' | 'storage_link',
   ) => {
@@ -360,6 +422,15 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
     { id: 'env', label: `Environment (${project.envVariables.length})`, icon: Shield },
     { id: 'releases', label: `Releases (${project.deployments.length})`, icon: History },
     { id: 'runtime', label: 'Runtime Logs', icon: Terminal },
+    ...(canWrite
+      ? [
+          {
+            id: 'access' as DetailTab,
+            label: `Access (${Object.keys(accessMap).length})`,
+            icon: Users,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -470,6 +541,7 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
               onClick={() => {
                 setTab(item.id);
                 if (item.id === 'runtime') void handleLoadRuntimeLogs();
+                if (item.id === 'access') void handleLoadAccess();
               }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors ${
                 active ? 'bg-[#26262B] text-[#F4F4F5]' : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
@@ -1001,6 +1073,123 @@ export const ProjectDetailPage: React.FC<ProjectDetailPageProps> = ({
           <pre className="max-h-96 overflow-auto rounded-xl border border-[#26262B] bg-[#141416] p-4 font-mono text-[12px] text-[#A1A1AA]">
             {runtimeLogs || 'Loading runtime logs...'}
           </pre>
+        </div>
+      )}
+
+      {/* Team Access & Permissions */}
+      {tab === 'access' && canWrite && (
+        <div className="dm-card space-y-4 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-[17px] font-semibold text-[#F4F4F5]">
+                <Users className="h-4 w-4 text-[#22D3EE]" /> Domain Access & Permissions
+              </h2>
+              <p className="mt-1 text-[12.5px] text-[#A1A1AA]">
+                ADMIN and OPERATOR accounts always have full access. Assign DEVELOPER or VIEWER
+                members below and toggle their permissions for{' '}
+                <span className="font-mono text-[#F4F4F5]">{project.domain}</span>.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={savingAccess}
+              onClick={handleSaveAccess}
+              className="dm-btn-primary px-4 py-2 text-[13px]"
+            >
+              {savingAccess ? 'Saving...' : 'Save Permissions'}
+            </button>
+          </div>
+
+          <div className="divide-y divide-[#26262B] overflow-hidden rounded-xl border border-[#26262B] bg-[#141416]">
+            {directory.filter((u) => u.role === 'DEVELOPER' || u.role === 'VIEWER').length === 0 ? (
+              <div className="px-4 py-8 text-center text-[13px] text-[#71717A]">
+                No Developer or Viewer accounts found. Create team members under Settings → Team &
+                RBAC.
+              </div>
+            ) : (
+              directory
+                .filter((u) => u.role === 'DEVELOPER' || u.role === 'VIEWER')
+                .map((u) => {
+                  const perm = accessMap[u.id];
+                  const assigned = Boolean(perm);
+                  return (
+                    <div
+                      key={u.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px] ${
+                        u.isActive ? '' : 'opacity-50'
+                      }`}
+                    >
+                      <label className="flex min-w-0 cursor-pointer items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={assigned}
+                          onChange={() =>
+                            setAccessMap((prev) => {
+                              const next = { ...prev };
+                              if (next[u.id]) delete next[u.id];
+                              else
+                                next[u.id] = { canDeploy: u.role !== 'VIEWER', canEditEnv: false };
+                              return next;
+                            })
+                          }
+                          className="h-4 w-4 rounded accent-[#2563EB]"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[#F4F4F5]">{u.name}</span>
+                            <span className="rounded bg-[#222226] px-1.5 py-0.5 font-mono text-[10px] text-[#A1A1AA]">
+                              {u.role}
+                            </span>
+                            {!u.isActive && (
+                              <span className="rounded bg-[#FEE2E2] px-1.5 py-0.5 text-[10px] font-semibold text-[#B91C1C]">
+                                Inactive
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono text-[11.5px] text-[#71717A]">{u.email}</div>
+                        </div>
+                      </label>
+
+                      {assigned && u.role === 'DEVELOPER' && (
+                        <div className="flex items-center gap-4 text-[12px]">
+                          <label className="flex cursor-pointer items-center gap-1.5 text-[#A1A1AA]">
+                            <input
+                              type="checkbox"
+                              checked={perm.canDeploy}
+                              onChange={(e) =>
+                                setAccessMap((prev) => ({
+                                  ...prev,
+                                  [u.id]: { ...prev[u.id]!, canDeploy: e.target.checked },
+                                }))
+                              }
+                              className="h-3.5 w-3.5 rounded accent-[#22C55E]"
+                            />
+                            Can Deploy
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-[#A1A1AA]">
+                            <input
+                              type="checkbox"
+                              checked={perm.canEditEnv}
+                              onChange={(e) =>
+                                setAccessMap((prev) => ({
+                                  ...prev,
+                                  [u.id]: { ...prev[u.id]!, canEditEnv: e.target.checked },
+                                }))
+                              }
+                              className="h-3.5 w-3.5 rounded accent-[#F59E0B]"
+                            />
+                            Can Edit .env
+                          </label>
+                        </div>
+                      )}
+                      {assigned && u.role === 'VIEWER' && (
+                        <span className="text-[12px] text-[#71717A]">Read-only access</span>
+                      )}
+                    </div>
+                  );
+                })
+            )}
+          </div>
         </div>
       )}
 
